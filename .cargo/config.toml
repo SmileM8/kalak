@@ -1,0 +1,4 @@
+# Single self-contained kalak.exe: statically link the MSVC C runtime so the
+# binary needs no vcruntime140.dll / VC++ redistributable on the target machine.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

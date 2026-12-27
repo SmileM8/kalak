@@ -1,0 +1,60 @@
+[package]
+name = "kalak"
+version = "2.2.0"
+edition = "2021"
+rust-version = "1.80"
+authors = ["SmileM8"]
+license = "PolyForm-Noncommercial-1.0.0"
+description = "A fast, native Rust manga reader with built-in source engines, an offline library, persistent page caching, and a responsive egui interface."
+repository = "https://github.com/SmileM8/kalak"
+readme = "README.md"
+keywords = ["manga", "reader", "egui", "desktop", "rust"]
+
+[dependencies]
+# GUI: wgpu primary, OpenGL (glow) fallback. Both renderers ship in eframe.
+eframe = { version = "0.31", features = ["wgpu"] }
+egui = "0.31"
+
+# HTTP for the Suwayomi GraphQL API + manga page/thumbnail/image fetching.
+# native-tls (SChannel on Windows) instead of the crate's new rustls default:
+# avoids the `ring` C/asm build while keeping HTTPS for image CDNs.
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "stream",
+    "http2",
+    "charset",
+    "native-tls",
+    "socks",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "time", "io-util"] }
+futures-util = "0.3"
+
+# CBZ (.zip) reading/writing: stored-mode writes, inflate for foreign archives.
+flate2 = "1"
+crc32fast = "1"
+
+# DevTools WebSocket client used by the browser-check hand-off (challenge.rs):
+# solves a site's anti-bot page in a small Edge/Chrome window, harvests its
+# cookies over CDP and retries the request.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+# Base64 for images fetched through the challenge browser (data: URLs).
+data-encoding = "2"
+
+# Data
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Image decode: png/jpeg/webp/gif cover virtually every manga page in the wild
+# (webp matters: several sources serve .webp pages).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# Dependencies are optimized even in debug builds: makes the viewer smooth
+# while keeping kalak's own code fast to recompile.
+[profile.dev.package."*"]
+opt-level = 2

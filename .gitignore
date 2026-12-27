@@ -1,0 +1,45 @@
+# Build artifacts and compiled binaries (never publish local executables/debug symbols)
+/target/
+/kalak.exe
+*.exe
+*.pdb
+*.dll
+*.lib
+*.rlib
+*.rmeta
+*.tmp
+*.part
+server.log
+
+# Personal runtime data, settings, cookies, reading history and downloads
+/config.json
+/state/
+/cache/
+/library/
+/screenshots/
+/runtime/
+*.log
+
+# Local-only working material that must never be mirrored to the public repo
+/example/
+/research/
+/vendor/
+/data/
+/agent.md
+/Learn.md
+/.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
