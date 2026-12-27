@@ -152,7 +152,7 @@ Copyright (c) 2026 **SmileM8**. All rights not expressly granted are reserved.
 
 kalak is source-available under the **PolyForm Noncommercial License 1.0.0**
 ([canonical text](https://polyformproject.org/licenses/noncommercial/1.0.0),
-included in [LICENSE](LICENSE)). You may use, study, modify and share the
+included in [LICENSE](LICENSE), with the copyright notice in [NOTICE](NOTICE)). You may use, study, modify and share the
 software for noncommercial purposes under those terms.
 
 **Commercial use is not permitted.** You may not sell kalak, charge for access
