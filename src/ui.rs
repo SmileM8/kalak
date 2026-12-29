@@ -796,11 +796,16 @@ fn source_row(app: &mut Kalak, ui: &mut egui::Ui, index: usize) {
 
 fn browse(app: &mut Kalak, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        let latest_ok = app
-            .selected_source
-            .and_then(|id| app.sources.iter().find(|s| s.id == id))
-            .map(|s| s.supports_latest)
-            .unwrap_or(true);
+        let latest_ok = if app.engine == crate::app::EngineKind::Native {
+            app.native_current()
+                .map(|s| s.supports_latest())
+                .unwrap_or(true)
+        } else {
+            app.selected_source
+                .and_then(|id| app.sources.iter().find(|s| s.id == id))
+                .map(|s| s.supports_latest)
+                .unwrap_or(true)
+        };
 
         for (kind, label) in [
             (BrowseKind::Popular, "Popular"),

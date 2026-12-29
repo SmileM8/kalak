@@ -931,6 +931,13 @@ impl Kalak {
         if !selectable || self.native_sel == Some(id) {
             return;
         }
+        if self.browse_kind == BrowseKind::Latest
+            && !native::source(id)
+                .map(|s| s.supports_latest())
+                .unwrap_or(false)
+        {
+            self.browse_kind = BrowseKind::Popular;
+        }
         self.native_sel = Some(id);
         self.genre_filter = None;
         self.results.clear();
@@ -972,6 +979,13 @@ impl Kalak {
         self.browse_seq += 1;
         match visible.first().map(|s| s.id) {
             Some(id) => {
+                if self.browse_kind == BrowseKind::Latest
+                    && !native::source(id)
+                        .map(|s| s.supports_latest())
+                        .unwrap_or(false)
+                {
+                    self.browse_kind = BrowseKind::Popular;
+                }
                 self.native_sel = Some(id);
                 self.browse(1);
             }
@@ -1007,12 +1021,7 @@ impl Kalak {
         };
         let query = self.browse_query.clone();
         self.go(async move {
-            let res = native::listing(&http, src, mode, page.max(1) as u32, &query)
-                .await
-                .map(|list| {
-                    let more = list.len() >= 20;
-                    (list, more)
-                });
+            let res = native::listing_page(&http, src, mode, page.max(1) as u32, &query).await;
             let _ = tx.send(Msg::Browse { seq, res });
         });
     }
