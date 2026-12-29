@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod html;
+pub mod popular;
 pub mod theme;
 
 use crate::model::{Chapter, Manga};
@@ -62,6 +63,13 @@ pub enum Kind {
     Madara(&'static MadaraCfg),
     Stream(&'static StreamCfg),
     Nato(&'static NatoCfg),
+    Asura,
+    Flame,
+    MangaDot,
+    MangaK,
+    MangaPlus,
+    Tcb,
+    Webtoons,
 }
 
 pub struct SourceDef {
@@ -76,6 +84,12 @@ pub struct SourceDef {
 }
 
 impl SourceDef {
+    /// Keiyoushi's TCB Scans extension has no Latest feed; the UI disables that
+    /// tab for sources that cannot provide one.
+    pub fn supports_latest(&self) -> bool {
+        !matches!(self.kind, Kind::Tcb)
+    }
+
     fn abs(&self, url: &str) -> String {
         if url.starts_with("http") {
             url.to_string()
@@ -86,21 +100,70 @@ impl SourceDef {
         }
     }
 
-    async fn listing(
+    async fn listing_batch(
         &self,
         http: &NativeHttp,
         mode: Mode,
         page: u32,
         query: &str,
-    ) -> Result<Vec<Manga>, String> {
-        let mut list = match &self.kind {
-            Kind::MangaDex => api::mangadex_listing(http, self, mode, page, query).await?,
-            Kind::Comick => api::comick_listing(http, self, mode, page, query).await?,
-            Kind::Nhentai => api::nhentai_listing(http, self, page, query).await?,
-            Kind::Comizy => api::comizy_listing(http, self, mode, page, query).await?,
-            Kind::Madara(cfg) => theme::madara_listing(http, self, cfg, mode, page, query).await?,
-            Kind::Stream(cfg) => theme::stream_listing(http, self, cfg, mode, page, query).await?,
-            Kind::Nato(cfg) => theme::nato_listing(http, self, cfg, mode, page, query).await?,
+    ) -> Result<(Vec<Manga>, bool), String> {
+        let (mut list, explicit_more): (Vec<Manga>, Option<bool>) = match &self.kind {
+            Kind::MangaDex => (
+                api::mangadex_listing(http, self, mode, page, query).await?,
+                None,
+            ),
+            Kind::Comick => (
+                api::comick_listing(http, self, mode, page, query).await?,
+                None,
+            ),
+            Kind::Nhentai => (api::nhentai_listing(http, self, page, query).await?, None),
+            Kind::Comizy => (
+                api::comizy_listing(http, self, mode, page, query).await?,
+                None,
+            ),
+            Kind::Madara(cfg) => (
+                theme::madara_listing(http, self, cfg, mode, page, query).await?,
+                None,
+            ),
+            Kind::Stream(cfg) => (
+                theme::stream_listing(http, self, cfg, mode, page, query).await?,
+                None,
+            ),
+            Kind::Nato(cfg) => (
+                theme::nato_listing(http, self, cfg, mode, page, query).await?,
+                None,
+            ),
+            Kind::Asura => {
+                let (list, more) = popular::asura::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::Flame => {
+                let (list, more) = popular::flame::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::MangaDot => {
+                let (list, more) =
+                    popular::mangadot::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::MangaK => {
+                let (list, more) = popular::mangak::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::MangaPlus => {
+                let (list, more) =
+                    popular::mangaplus::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::Tcb => {
+                let (list, more) = popular::tcb::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
+            Kind::Webtoons => {
+                let (list, more) =
+                    popular::webtoons::listing(http, self, mode, page, query).await?;
+                (list, Some(more))
+            }
         };
         for m in &mut list {
             m.source_id = self.id as i64;
@@ -108,7 +171,22 @@ impl SourceDef {
                 m.thumbnail_url = self.abs(&m.thumbnail_url);
             }
         }
-        Ok(list)
+        // Older engines don't report a cursor; preserve their existing
+        // page-length heuristic. New adapters return the real has-more flag.
+        let has_more = explicit_more.unwrap_or(list.len() >= 20);
+        Ok((list, has_more))
+    }
+
+    async fn listing(
+        &self,
+        http: &NativeHttp,
+        mode: Mode,
+        page: u32,
+        query: &str,
+    ) -> Result<Vec<Manga>, String> {
+        self.listing_batch(http, mode, page, query)
+            .await
+            .map(|(list, _)| list)
     }
 
     async fn chapters(&self, http: &NativeHttp, url: &str) -> Result<Vec<Chapter>, String> {
@@ -120,6 +198,13 @@ impl SourceDef {
             Kind::Madara(_) => theme::madara_chapters(http, self, url).await?,
             Kind::Stream(_) => theme::stream_chapters(http, self, url).await?,
             Kind::Nato(cfg) => theme::nato_chapters(http, self, cfg, url).await?,
+            Kind::Asura => popular::asura::chapters(http, self, url).await?,
+            Kind::Flame => popular::flame::chapters(http, self, url).await?,
+            Kind::MangaDot => popular::mangadot::chapters(http, self, url).await?,
+            Kind::MangaK => popular::mangak::chapters(http, self, url).await?,
+            Kind::MangaPlus => popular::mangaplus::chapters(http, self, url).await?,
+            Kind::Tcb => popular::tcb::chapters(http, self, url).await?,
+            Kind::Webtoons => popular::webtoons::chapters(http, self, url).await?,
         };
         for c in &mut list {
             if !c.url.contains(':') {
@@ -138,6 +223,13 @@ impl SourceDef {
             Kind::Madara(_) => theme::madara_pages(http, url).await?,
             Kind::Stream(_) => theme::stream_pages(http, url).await?,
             Kind::Nato(_) => theme::nato_pages(http, url).await?,
+            Kind::Asura => popular::asura::pages(http, url).await?,
+            Kind::Flame => popular::flame::pages(http, url).await?,
+            Kind::MangaDot => popular::mangadot::pages(http, url).await?,
+            Kind::MangaK => popular::mangak::pages(http, url).await?,
+            Kind::MangaPlus => popular::mangaplus::pages(http, url).await?,
+            Kind::Tcb => popular::tcb::pages(http, url).await?,
+            Kind::Webtoons => popular::webtoons::pages(http, url).await?,
         };
         Ok(pages
             .into_iter()
@@ -161,6 +253,13 @@ impl SourceDef {
             Kind::Madara(_) => theme::madara_details(http, self, url).await,
             Kind::Stream(_) => theme::stream_details(http, self, url).await,
             Kind::Nato(_) => theme::nato_details(http, self, url).await,
+            Kind::Asura => popular::asura::details(http, self, url).await,
+            Kind::Flame => popular::flame::details(http, self, url).await,
+            Kind::MangaDot => popular::mangadot::details(http, self, url).await,
+            Kind::MangaK => popular::mangak::details(http, self, url).await,
+            Kind::MangaPlus => popular::mangaplus::details(http, self, url).await,
+            Kind::Tcb => popular::tcb::details(http, self, url).await,
+            Kind::Webtoons => popular::webtoons::details(http, self, url).await,
         }
     }
 }
@@ -255,6 +354,15 @@ impl NativeHttp {
         F: FnMut(u64, Option<u64>) + Send,
     {
         use futures_util::StreamExt;
+
+        // MANGA Plus images are XOR-encrypted and need a viewer token header.
+        // The page URL carries both pieces after `#`; handle it before the
+        // generic CDN paths because a plain GET would return ciphertext.
+        if let Some((clean, key, token)) = popular::mangaplus::image_marker(url) {
+            return self
+                .get_mangaplus_image(&clean, &key, &token, referer, &mut on_progress)
+                .await;
+        }
 
         if crate::challenge::has_session(url) {
             if let Some(Ok(bytes)) = browser_bytes(url).await {
@@ -364,6 +472,48 @@ impl NativeHttp {
             return Err(format!("the image CDN is behind a browser check ({url})"));
         }
         Err(format!("http {status} for {url}"))
+    }
+
+    async fn get_mangaplus_image<F>(
+        &self,
+        url: &str,
+        key: &[u8],
+        token: &str,
+        referer: Option<&str>,
+        on_progress: &mut F,
+    ) -> Result<Vec<u8>, String>
+    where
+        F: FnMut(u64, Option<u64>) + Send,
+    {
+        let mut req = self
+            .client
+            .get(url)
+            .header(
+                reqwest::header::ACCEPT,
+                "image/avif,image/webp,image/png,image/jpeg,image/gif",
+            )
+            .header(reqwest::header::REFERER, referer.unwrap_or("https://mangaplus.shueisha.co.jp/"));
+        if !token.is_empty() {
+            req = req.header("Plus-Vw-Token", token);
+        }
+        let resp = req.send().await.map_err(|e| format!("MANGA Plus image: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("MANGA Plus image: http {status} for {url}"));
+        }
+        let total = resp.content_length();
+        let mut bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("MANGA Plus image: {e}"))?
+            .to_vec();
+        if bytes.is_empty() {
+            return Err("MANGA Plus image: empty response".to_string());
+        }
+        popular::mangaplus::xor_decrypt(&mut bytes, key);
+        let len = bytes.len() as u64;
+        on_progress(len, total.or(Some(len)));
+        Ok(bytes)
     }
 
     async fn request(&self, url: &str, referer: Option<&str>) -> Result<reqwest::Response, String> {
@@ -634,7 +784,8 @@ pub fn source_enabled_by_config(name: &str, disabled: &[String]) -> bool {
     !disabled.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
-/// The registry: 20 sources, API-backed first, then theme-driven sites.
+/// The registry: API-backed first, then theme-driven sites, then the bespoke
+/// native adapters added with the popular-source update.
 pub fn registry() -> &'static [SourceDef] {
     static REG: OnceLock<Vec<SourceDef>> = OnceLock::new();
     REG.get_or_init(|| {
@@ -993,6 +1144,58 @@ pub fn registry() -> &'static [SourceDef] {
                 item_hint: "manga-poster",
             }),
         );
+        // ---- Popular sources from the current Keiyoushi index, implemented
+        // as bespoke native adapters. Appended after every existing entry so
+        // all older source ids, favourites and downloads keep their meaning.
+        push(
+            "MANGA Plus by SHUEISHA",
+            "en",
+            false,
+            "https://mangaplus.shueisha.co.jp/",
+            Kind::MangaPlus,
+        );
+        push(
+            "Webtoons.com",
+            "en",
+            false,
+            "https://www.webtoons.com/",
+            Kind::Webtoons,
+        );
+        push(
+            "Asura Scans",
+            "en",
+            false,
+            "https://asurascans.com/",
+            Kind::Asura,
+        );
+        push(
+            "Flame Comics",
+            "en",
+            false,
+            "https://flamecomics.xyz/",
+            Kind::Flame,
+        );
+        push(
+            "MangaDot",
+            "en",
+            false,
+            "https://mangadot.to/",
+            Kind::MangaDot,
+        );
+        push(
+            "MangaK",
+            "en",
+            true,
+            "https://mangak.io/",
+            Kind::MangaK,
+        );
+        push(
+            "TCB Scans",
+            "en",
+            false,
+            "https://tcbonepiecechapters.com/",
+            Kind::Tcb,
+        );
         // Dead, closed or Cloudflare-only origins stay in the registry so old
         // library ids remain stable, but are hidden from Browse/selftest.
         const RETIRED: [&str; 9] = [
@@ -1031,6 +1234,18 @@ pub async fn listing(
     src.listing(http, mode, page, query).await
 }
 
+/// Like [`listing`], but also returns whether the source reported another
+/// page. Browse uses this for Load more; the self-test only needs the titles.
+pub async fn listing_page(
+    http: &NativeHttp,
+    src: &SourceDef,
+    mode: Mode,
+    page: u32,
+    query: &str,
+) -> Result<(Vec<Manga>, bool), String> {
+    src.listing_batch(http, mode, page, query).await
+}
+
 pub async fn details(http: &NativeHttp, src: &SourceDef, url: &str) -> Result<Manga, String> {
     src.details(http, url).await
 }
@@ -1045,4 +1260,60 @@ pub async fn chapters(
 
 pub async fn pages(http: &NativeHttp, src: &SourceDef, url: &str) -> Result<Vec<String>, String> {
     src.pages(http, url).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_sources_are_appended_without_shifting_existing_ids() {
+        let appended = [
+            (31, "MANGA Plus by SHUEISHA"),
+            (32, "Webtoons.com"),
+            (33, "Asura Scans"),
+            (34, "Flame Comics"),
+            (35, "MangaDot"),
+            (36, "MangaK"),
+            (37, "TCB Scans"),
+        ];
+        for (id, name) in appended {
+            let src = source(id).expect("appended source id");
+            assert_eq!(src.name, name);
+            assert_eq!(src.status, "verified");
+            assert_eq!(src.id, id);
+        }
+        // Existing entries keep their original ids.
+        assert_eq!(source(0).unwrap().name, "MangaDex");
+        assert_eq!(source(1).unwrap().name, "Comick");
+        assert_eq!(source(2).unwrap().name, "nhentai");
+        assert!(sources_for(true).iter().any(|s| s.name == "Asura Scans"));
+        // MangaK is an adult/mixed aggregator and follows the NSFW setting;
+        // the other six additions are general-audience sources.
+        assert!(!sources_for(false).iter().any(|s| s.name == "MangaK"));
+        for name in [
+            "MANGA Plus by SHUEISHA",
+            "Webtoons.com",
+            "Asura Scans",
+            "Flame Comics",
+            "MangaDot",
+            "TCB Scans",
+        ] {
+            assert!(sources_for(false).iter().any(|s| s.name == name));
+        }
+        // TCB Scans has no Latest feed, matching its Keiyoushi extension.
+        assert!(!source(37).unwrap().supports_latest());
+        for id in [31, 32, 33, 34, 35, 36] {
+            assert!(source(id).unwrap().supports_latest());
+        }
+    }
+
+    #[test]
+    fn source_visibility_matching_is_case_insensitive() {
+        let off = vec!["Webtoons.com".to_string(), "MANGA Plus by SHUEISHA".to_string()];
+        assert!(!source_enabled_by_config("webtoons.com", &off));
+        assert!(!source_enabled_by_config("manga plus by shueisha", &off));
+        assert!(source_enabled_by_config("Asura Scans", &off));
+        assert!(source_enabled_by_config("Asura Scans", &[]));
+    }
 }

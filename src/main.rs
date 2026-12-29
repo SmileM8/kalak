@@ -116,7 +116,7 @@ fn selftest() -> i32 {
             .collect();
         let mut failures = 0usize;
         for src in &selected {
-            print!("{:<18}", src.name);
+            print!("{:<28}", src.name);
             match native::listing(&http, src, native::Mode::Popular, 1, "").await {
                 Ok(items) if !items.is_empty() => {
                     let first = items[0].clone();
