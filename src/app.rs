@@ -894,17 +894,41 @@ impl Kalak {
 
     // ---------------------------------------------------------------- browse
 
-    /// Built-in sources for the current NSFW setting.
+    /// Built-in sources available to Browse: active, allowed by the NSFW
+    /// setting, and turned on in the Sources tab.
     pub fn native_sources(&self) -> Vec<&'static NativeSource> {
         native::sources_for(self.store.cfg.show_nsfw)
+            .into_iter()
+            .filter(|s| self.source_enabled(s.name))
+            .collect()
+    }
+
+    /// Whether one built-in source is turned on.
+    pub fn source_enabled(&self, name: &str) -> bool {
+        native::source_enabled_by_config(name, &self.store.cfg.disabled_sources)
+    }
+
+    /// Every active source matching the NSFW and group filters, including
+    /// sources turned off. The Sources tab uses this so an off source can
+    /// always be turned back on.
+    pub fn managed_native_sources(&self) -> Vec<&'static NativeSource> {
+        let mut list = native::sources_for(self.store.cfg.show_nsfw);
+        if let Some(group) = self.active_source_group() {
+            list.retain(|s| group.sources.iter().any(|n| n == s.name));
+        }
+        list
     }
 
     pub fn native_current(&self) -> Option<&'static NativeSource> {
-        self.native_sel.and_then(native::source)
+        let src = self.native_sel.and_then(native::source)?;
+        self.source_enabled(src.name).then_some(src)
     }
 
     pub fn select_native(&mut self, id: usize) {
-        if self.native_sel == Some(id) {
+        let selectable = native::source(id)
+            .map(|s| self.source_enabled(s.name))
+            .unwrap_or(false);
+        if !selectable || self.native_sel == Some(id) {
             return;
         }
         self.native_sel = Some(id);
@@ -912,6 +936,47 @@ impl Kalak {
         self.results.clear();
         self.results_epoch += 1;
         self.browse(1);
+    }
+
+    /// Turn a built-in source on or off and persist the choice. When hiding
+    /// the active source, switch to the first visible source (or clear the
+    /// selection and invalidate any in-flight Browse request if none remain).
+    pub fn set_source_enabled(&mut self, name: &str, enabled: bool) {
+        if !self.store.set_source_enabled(name, enabled) {
+            return;
+        }
+        self.toast(if enabled {
+            format!("{name} turned on — shown in Browse")
+        } else {
+            format!("{name} turned off — hidden from Browse")
+        });
+        self.sync_native_selection();
+    }
+
+    /// Keep the native selection valid after source visibility changes.
+    pub fn sync_native_selection(&mut self) {
+        let visible = self.visible_native_sources();
+        let valid = self
+            .native_sel
+            .map(|id| visible.iter().any(|s| s.id == id))
+            .unwrap_or(false);
+        if valid {
+            return;
+        }
+        self.genre_filter = None;
+        self.results.clear();
+        self.results_has_next = false;
+        self.results_loading = false;
+        self.native_busy = false;
+        self.results_epoch += 1;
+        self.browse_seq += 1;
+        match visible.first().map(|s| s.id) {
+            Some(id) => {
+                self.native_sel = Some(id);
+                self.browse(1);
+            }
+            None => self.native_sel = None,
+        }
     }
 
     /// Browse a built-in source.

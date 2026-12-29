@@ -437,10 +437,10 @@ fn source_panel(app: &mut Kalak, ctx: &egui::Context) {
                     if list.is_empty() {
                         let msg = match app.active_source_group() {
                             Some(g) => format!(
-                                "No sources in “{}” yet. Open the Sources tab (or right-click any source) to add some.",
+                                "No sources in “{}” are on. Add or turn on sources in the Sources tab.",
                                 g.name
                             ),
-                            None => "No sources are visible. Enable NSFW sources in Settings if you want them shown.".to_string(),
+                            None => "No sources are on. Open the Sources tab and turn one on to show it here.".to_string(),
                         };
                         ui.add_space(8.0);
                         ui.label(muted(msg));
@@ -529,13 +529,24 @@ fn source_panel(app: &mut Kalak, ctx: &egui::Context) {
                                         app.show_new_source_group = true;
                                         ui.close_menu();
                                     }
+                                    ui.separator();
+                                    if ui
+                                        .button("Turn off — hide from Browse")
+                                        .on_hover_text("You can turn it back on in the Sources tab")
+                                        .clicked()
+                                    {
+                                        app.set_source_enabled(name, false);
+                                        ui.close_menu();
+                                    }
                                 });
                             }
                             ui.add_space(8.0);
                             ui.label(muted(
                                 "Right-click a source to add or remove it from your groups.",
                             ));
-                            ui.label(muted("Built-in Rust scrapers — no extensions, no JVM."));
+                            ui.label(muted(
+                                "Turn each source on or off in the Sources tab. Built-in Rust scrapers — no extensions, no JVM.",
+                            ));
                         });
                 }
                 crate::app::EngineKind::Suwayomi => {
@@ -571,7 +582,8 @@ fn leave_hint(ui: &mut egui::Ui, app: &mut Kalak) {
     }
 }
 
-/// Extensions tab for the native engine: the 20 built-in scrapers.
+/// Sources tab for the native engine: every built-in source, including those
+/// turned off, with its persisted On / Off control.
 fn native_sources_view(app: &mut Kalak, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(heading("Built-in sources", 18.0));
@@ -580,21 +592,24 @@ fn native_sources_view(app: &mut Kalak, ui: &mut egui::Ui) {
         if ui.checkbox(&mut nsfw, "NSFW (18+)").changed() {
             app.store.cfg.show_nsfw = nsfw;
             app.store.save_config();
-            app.results.clear();
-            if let Some(first) = app.visible_native_sources().first() {
-                let id = first.id;
-                if app.native_sel != Some(id) {
-                    app.select_native(id);
-                }
-            }
+            app.sync_native_selection();
         }
+        let managed = app.managed_native_sources();
+        let on = managed
+            .iter()
+            .filter(|s| app.source_enabled(s.name))
+            .count();
+        let off = managed.len().saturating_sub(on);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(muted(format!("{} shown", app.visible_native_sources().len())));
+            ui.label(muted(format!("{on} on · {off} off")));
         });
     });
     ui.add_space(4.0);
     ui.label(muted(
-        "kalak 2.0 scrapes these sites directly in Rust — nothing to install, no JVM, no server.",
+        "Each source has its own On / Off switch. Only sources that are On appear in Browse. Turning one Off keeps your saved library, downloads and history.",
+    ));
+    ui.label(muted(
+        "kalak scrapes these sites directly in Rust — nothing to install, no JVM, no server.",
     ));
     ui.label(muted(
         "Verify every scraper on your network with:  kalak.exe --selftest",
@@ -617,17 +632,17 @@ fn native_sources_view(app: &mut Kalak, ui: &mut egui::Ui) {
                 "Showing “{}”. Membership is editable per source below.",
                 truncate(&group, 30)
             )));
-            if app.native_sources().iter().any(|s| {
+            if app.managed_native_sources().iter().any(|s| {
                 app.active_source_group()
                     .map(|g| !g.sources.iter().any(|n| n == s.name))
                     .unwrap_or(false)
             }) && ui
                 .small_button("Add all shown")
-                .on_hover_text("Add every source currently listed below to this group")
+                .on_hover_text("Add every source listed below, including ones that are Off, to this group")
                 .clicked()
             {
                 let names: Vec<&'static str> = app
-                    .visible_native_sources()
+                    .managed_native_sources()
                     .into_iter()
                     .map(|s| s.name)
                     .collect();
@@ -639,26 +654,54 @@ fn native_sources_view(app: &mut Kalak, ui: &mut egui::Ui) {
     }
     ui.add_space(8.0);
 
-    let list: Vec<(&'static str, &'static str, bool, &'static str)> = app
-        .visible_native_sources()
+    let managed = app.managed_native_sources();
+    let list: Vec<(&'static str, &'static str, bool, &'static str, bool)> = managed
         .into_iter()
-        .map(|s| (s.name, s.lang, s.nsfw, s.status))
+        .map(|s| {
+            (
+                s.name,
+                s.lang,
+                s.nsfw,
+                s.status,
+                app.source_enabled(s.name),
+            )
+        })
         .collect();
     if list.is_empty() {
         ui.add_space(12.0);
         ui.label(muted(
-            "This group has no visible sources yet. Switch to “All” and use the Groups menu on a source to add it here.",
+            "No sources match this group and NSFW filter. Switch to “All” or enable NSFW (18+) above.",
         ));
         return;
     }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (name, lang, nsfw, status) in list {
+            for (name, lang, nsfw, status, enabled) in list {
                 card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let mut on = enabled;
+                        let toggle_label = RichText::new(if enabled { "On" } else { "Off" })
+                            .size(11.0)
+                            .strong()
+                            .color(if enabled { ok() } else { muted_c() });
+                        if ui
+                            .toggle_value(&mut on, toggle_label)
+                            .on_hover_text(if enabled {
+                                "On: this source appears in Browse. Click to hide it."
+                            } else {
+                                "Off: hidden from Browse. Click to show it again."
+                            })
+                            .changed()
+                        {
+                            app.set_source_enabled(name, on);
+                        }
                         ui.add(
-                            egui::Label::new(RichText::new(name).size(13.0).color(text())),
+                            egui::Label::new(
+                                RichText::new(name)
+                                    .size(13.0)
+                                    .color(if enabled { text() } else { muted_c() }),
+                            ),
                         );
                         if nsfw {
                             ui.label(RichText::new("18+").size(9.5).color(warn()));
@@ -944,7 +987,13 @@ fn browse(app: &mut Kalak, ui: &mut egui::Ui) {
         crate::app::EngineKind::Suwayomi => app.selected_source.is_some(),
     };
     if !have_source {
-        ui.label(muted("Pick a source on the left."));
+        if app.engine == crate::app::EngineKind::Native {
+            ui.label(muted(
+                "No sources are on. Open Sources and turn one on to show it in Browse.",
+            ));
+        } else {
+            ui.label(muted("Pick a source on the left."));
+        }
         return;
     }
     if app.results.is_empty() {
@@ -3239,7 +3288,15 @@ fn settings(app: &mut Kalak, ui: &mut egui::Ui) {
             {
                 app.set_max_downloads(maxd as usize);
             }
-            ui.checkbox(&mut app.store.cfg.show_nsfw, "Show NSFW (18+) sources");
+            let mut show_nsfw = app.store.cfg.show_nsfw;
+            if ui
+                .checkbox(&mut show_nsfw, "Show NSFW (18+) sources")
+                .changed()
+            {
+                app.store.cfg.show_nsfw = show_nsfw;
+                app.store.save_config();
+                app.sync_native_selection();
+            }
             if ui.button("Save settings").clicked() {
                 app.store.save_config();
                 app.toast("settings saved");

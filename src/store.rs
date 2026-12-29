@@ -96,6 +96,10 @@ pub struct Config {
     pub download_as_cbz: bool,
     /// Show NSFW-rated sources in the source list.
     pub show_nsfw: bool,
+    /// Built-in source names explicitly turned off in the Sources tab. Empty
+    /// means every source is on, so existing configs and newly added sources
+    /// are visible in Browse by default.
+    pub disabled_sources: Vec<String>,
     /// User-defined offline groups (categories), in display order.
     pub groups: Vec<String>,
     /// "native" (built-in Rust scrapers, default) or "suwayomi".
@@ -130,6 +134,7 @@ impl Default for Config {
             max_downloads: 3,
             download_as_cbz: true,
             show_nsfw: true,
+            disabled_sources: Vec::new(),
             groups: Vec::new(),
             engine: "native".to_string(),
             reader_zoom: 1.0,
@@ -640,6 +645,18 @@ impl Store {
         true
     }
 
+    /// Turn one built-in source on or off. Turning it off adds its name to
+    /// `disabled_sources`; turning it on removes every case-insensitive match.
+    /// Returns true only when the setting changed, and persists immediately.
+    pub fn set_source_enabled(&mut self, source: &str, enabled: bool) -> bool {
+        if update_source_enabled(&mut self.cfg.disabled_sources, source, enabled) {
+            self.save_config();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Add/remove one manga from one group.
     pub fn toggle_group(&mut self, key: &str, group: &str) {
         if let Some(entry) = self.library.get_mut(key) {
@@ -1066,6 +1083,25 @@ pub fn folder_pages(dir: &Path) -> Vec<PathBuf> {
         crate::cbz::natural_cmp(an, bn)
     });
     files
+}
+
+/// Apply an on/off choice to the persisted list of hidden built-in sources.
+/// Names are compared case-insensitively and stored in their canonical casing.
+fn update_source_enabled(disabled: &mut Vec<String>, source: &str, enabled: bool) -> bool {
+    let name = source.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let before = disabled.len();
+    if enabled {
+        disabled.retain(|s| !s.eq_ignore_ascii_case(name));
+        disabled.len() != before
+    } else if disabled.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+        false
+    } else {
+        disabled.push(name.to_string());
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1589,5 +1625,38 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let again: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(again.source_groups, cfg.source_groups);
+    }
+
+    #[test]
+    fn source_toggles_default_on_and_round_trip() {
+        // Existing config.json files have no disabled_sources field: every
+        // source stays on after upgrading, and newly added sources default on.
+        let old: Config = serde_json::from_str(r#"{"show_nsfw":true}"#).unwrap();
+        assert!(old.disabled_sources.is_empty());
+
+        let cfg = Config {
+            disabled_sources: vec!["MangaDex".to_string(), "Webtoons".to_string()],
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let again: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(again.disabled_sources, cfg.disabled_sources);
+    }
+
+    #[test]
+    fn source_toggle_updates_are_idempotent_and_case_insensitive() {
+        let mut off: Vec<String> = Vec::new();
+        assert!(update_source_enabled(&mut off, "Webtoons", false));
+        assert_eq!(off, vec!["Webtoons".to_string()]);
+        // Disabling twice is a no-op, regardless of casing or padding.
+        assert!(!update_source_enabled(&mut off, " webtoons ", false));
+        assert_eq!(off.len(), 1);
+        // Enabling removes the canonical record and is also idempotent.
+        assert!(update_source_enabled(&mut off, "WEBTOONS", true));
+        assert!(off.is_empty());
+        assert!(!update_source_enabled(&mut off, "Webtoons", true));
+        // Empty names are ignored.
+        assert!(!update_source_enabled(&mut off, "   ", false));
+        assert!(off.is_empty());
     }
 }

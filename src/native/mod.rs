@@ -628,6 +628,12 @@ pub fn sources_for(nsfw_allowed: bool) -> Vec<&'static SourceDef> {
         .collect()
 }
 
+/// Whether a source is allowed to appear in Browse, given the names the user
+/// turned off. Unknown names are ignored; matching is case-insensitive.
+pub fn source_enabled_by_config(name: &str, disabled: &[String]) -> bool {
+    !disabled.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
 /// The registry: 20 sources, API-backed first, then theme-driven sites.
 pub fn registry() -> &'static [SourceDef] {
     static REG: OnceLock<Vec<SourceDef>> = OnceLock::new();
