@@ -11,8 +11,14 @@ and no extensions.
 
 ## Highlights
 
-- **Built-in sources** — HTML theme engines and JSON API clients cover a broad
-  set of manga sites. Optional adult sources can be hidden in Settings.
+- **Built-in sources** — HTML theme engines, JSON API clients and dedicated
+  native adapters cover a broad set of manga sites. The popular-source update
+  adds MANGA Plus by SHUEISHA, Webtoons.com, Asura Scans, Flame Comics,
+  MangaDot, MangaK and TCB Scans. Optional adult sources can be hidden.
+- **Per-source On / Off controls** — every built-in source has its own switch
+  in the **Sources** tab. Only sources that are On appear in Browse. Choices
+  are saved immediately in `config.json`; turning a source Off does not remove
+  your saved library, downloads, reading progress or history.
 - **Polished reading experience** — animated loading screens with real download
   progress, decode status, retry cards, stable zoom, page scrubbing and a fast
   chapter jump rail.
@@ -69,6 +75,20 @@ cargo run --release -- --selftest manga nato   # filter by name fragments
 `--selftest` lists titles, chapter count, page count and decoded cover/page
 dimensions. It is non-interactive and never opens a browser window.
 
+The dedicated Keiyoushi-inspired adapters can also be audited across Popular,
+Latest, Search, details, chapters, pages and decoded images with:
+
+```powershell
+cargo test live_popular_sources_full_flow -- --ignored --nocapture
+```
+
+Every built-in source is listed in the **Sources** tab with an **On / Off**
+switch. Turned-off sources are hidden from the Browse sidebar and its group
+counts, and are not selected when you open the app. A source that is On follows
+the NSFW setting and your source-group filter as usual. TCB Scans has no Latest
+feed, so that tab is disabled while it is selected; the other additions support
+Popular, Latest and Search.
+
 Some bundled sources are intended for adults (18+). You are responsible for
 following the laws, age requirements and terms of service that apply where you
 use the program. Only access content you are entitled to view.
@@ -102,7 +122,7 @@ Everything is kept beside the executable by default, or under the directory in
 the `KALAK_HOME` environment variable when set:
 
 ```text
-config.json                    settings and user-defined source groups
+config.json                    settings, per-source On/Off choices and source groups
 state/library.json             favourites, downloads, groups and chapter snapshots
 state/history.json             last opened chapter per manga
 state/progress.json            per-chapter reading positions (max 500 entries)
@@ -127,7 +147,7 @@ system.
 | `src/ui.rs` | Responsive egui interface, chapter overview, reader chrome |
 | `src/reader.rs` | Loading overlays, progress spinner, page scrubber, chapter rail |
 | `src/tags.rs` | Tag casing, normalisation and live search |
-| `src/native/` | Built-in source registry, HTTP transport, HTML/theme engines, JSON APIs |
+| `src/native/` | Built-in source registry, HTTP transport, HTML/theme engines, JSON APIs, bespoke popular-source adapters |
 | `src/store.rs` | Settings, library, history, themes, progress and source groups |
 | `src/images.rs` | GPU texture cache, decode bounds and loading status |
 | `src/page_cache.rs` | Persistent validated page cache |
