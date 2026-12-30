@@ -180,7 +180,11 @@ pub async fn run(
         Ok(ch) => on(DlEvent::Done(ch)),
         Err(DownloadError::Stopped(StopReason::Paused)) => on(DlEvent::Paused),
         Err(DownloadError::Stopped(StopReason::Cancelled)) => on(DlEvent::Cancelled),
-        Err(DownloadError::Failed(message)) => on(DlEvent::Failed(message)),
+        Err(DownloadError::Failed(message)) => match control.stop_reason() {
+            Some(StopReason::Paused) => on(DlEvent::Paused),
+            Some(StopReason::Cancelled) => on(DlEvent::Cancelled),
+            None => on(DlEvent::Failed(message)),
+        },
     }
 }
 
@@ -234,6 +238,9 @@ async fn fetch_page(
             Err(e) => last = e,
         }
     }
+    // A pause/stop may arrive while the last attempt is failing. Never turn
+    // that into a scary "download failed" toast after the user asked to stop.
+    check_stop(control)?;
     Err(DownloadError::Failed(last))
 }
 

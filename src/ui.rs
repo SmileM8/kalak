@@ -1327,26 +1327,28 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
 
     // Persisted progress is keyed `manga_key|chapter:<id>`. Scan the bounded
-    // store once to find the most recently read chapter of this manga and the
-    // number of opened chapters, instead of touching every chapter every frame.
+    // store once to find the most recently read chapter of this manga.
     let progress_prefix = format!("{}|chapter:", manga_key.trim());
     let mut latest_progress_key: Option<String> = None;
     let mut latest_seen = i64::MIN;
-    let mut read_saved = 0usize;
     for (key, p) in &app.store.progress {
         if key.starts_with(&progress_prefix) {
-            read_saved += 1;
             if p.updated_at >= latest_seen {
                 latest_seen = p.updated_at;
                 latest_progress_key = Some(key.clone());
             }
         }
     }
-    for key in app.store.read_marks.keys() {
-        if key.starts_with(&progress_prefix) && !app.store.progress.contains_key(key) {
-            read_saved += 1;
-        }
-    }
+    // Count each current row once, whether it has real reading progress or a
+    // manual gray-out mark. Old progress for removed chapters is ignored.
+    let read_saved = app
+        .chapters
+        .iter()
+        .filter(|ch| {
+            let key = crate::store::chapter_progress_key(&manga_key, &ch.id.to_string());
+            app.store.progress.contains_key(&key) || app.store.is_chapter_marked_read(&key)
+        })
+        .count();
     let manual_marks = app.store.manual_read_count(&manga_key);
 
     // Chapters toolbar: count, read count, loading state and the overview
@@ -1541,14 +1543,13 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
 /// Fill hint for the range boxes: from the tenth-newest chapter through the
 /// newest. Fewer than ten chapters simply selects the whole range.
 fn latest_ten_range(numbers: &[f32]) -> Option<(f32, f32)> {
-    let mut finite = numbers.iter().copied().filter(|n| n.is_finite());
-    let first = finite.next()?;
-    let (mut min, mut max) = (first, first);
-    for number in finite {
-        min = min.min(number);
-        max = max.max(number);
-    }
-    Some(((max - 9.0).max(min), max))
+    let mut finite: Vec<f32> = numbers.iter().copied().filter(|n| n.is_finite()).collect();
+    finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let newest = *finite.last()?;
+    // Pick the tenth-newest chapter by position, not by subtracting 9 from
+    // its number: chapter lists often have gaps, skipped numbers or decimals.
+    let oldest = finite[finite.len().saturating_sub(10)];
+    Some((oldest, newest))
 }
 
 /// Bounded overview: the outer scroll area never exceeds `plan.height`, so on
@@ -3322,10 +3323,14 @@ fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
                                     {
                                         app.cancel_download(id);
                                     }
-                                    if state == DlState::Running
+                                    if matches!(&state, DlState::Running | DlState::Queued)
                                         && ui
                                             .small_button("Pause")
-                                            .on_hover_text("Pause after the current network wait")
+                                            .on_hover_text(if state == DlState::Queued {
+                                                "Pause this queued download"
+                                            } else {
+                                                "Pause after the current network wait"
+                                            })
                                             .clicked()
                                     {
                                         app.pause_download(id);
@@ -5120,21 +5125,34 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
     let progress_prefix = format!("{}|chapter:", key.trim());
     let mut latest_progress_key: Option<String> = None;
     let mut latest_seen = i64::MIN;
-    let mut read_saved = 0usize;
     for (k, p) in &app.store.progress {
         if k.starts_with(&progress_prefix) {
-            read_saved += 1;
             if p.updated_at >= latest_seen {
                 latest_seen = p.updated_at;
                 latest_progress_key = Some(k.clone());
             }
         }
     }
-    for k in app.store.read_marks.keys() {
-        if k.starts_with(&progress_prefix) && !app.store.progress.contains_key(k) {
-            read_saved += 1;
-        }
-    }
+    // Count visible rows only; a chapter may have progress and/or a manual
+    // mark under its remote id and under a different local download id.
+    let read_saved = rows
+        .iter()
+        .filter(|row| {
+            let remote_key = crate::store::chapter_progress_key(&key, &row.id.to_string());
+            let local_key = row.local.as_ref().filter(|l| l.id != row.id).map(|l| {
+                crate::store::chapter_progress_key(&key, &l.id.to_string())
+            });
+            let has_progress = app.store.progress.contains_key(&remote_key)
+                || local_key
+                    .as_ref()
+                    .is_some_and(|k| app.store.progress.contains_key(k));
+            let has_mark = app.store.is_chapter_marked_read(&remote_key)
+                || local_key
+                    .as_ref()
+                    .is_some_and(|k| app.store.is_chapter_marked_read(k));
+            has_progress || has_mark
+        })
+        .count();
     let manual_marks = app.store.manual_read_count(&key);
 
     let mut toggle_overview = false;
@@ -5762,6 +5780,13 @@ mod detail_layout_tests {
         let nums: Vec<f32> = (1..=25).map(|n| n as f32).collect();
         assert_eq!(latest_ten_range(&nums), Some((16.0, 25.0)));
         assert_eq!(latest_ten_range(&[3.0, 1.5, 2.0]), Some((1.5, 3.0)));
+        // Gaps must not shrink the selection to only the chapters inside a
+        // numeric window: the newest ten entries are 7..15 and 100.
+        let mut gap: Vec<f32> = (1..=15).map(|n| n as f32).collect();
+        gap.push(100.0);
+        assert_eq!(latest_ten_range(&gap), Some((7.0, 100.0)));
+        // Order in the source list is irrelevant.
+        assert_eq!(latest_ten_range(&[25.0, 1.0, 16.0, 2.0]), Some((1.0, 25.0)));
         assert_eq!(latest_ten_range(&[f32::NAN, f32::INFINITY]), None);
         assert_eq!(latest_ten_range(&[]), None);
     }

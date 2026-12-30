@@ -2130,29 +2130,37 @@ impl Kalak {
             self.toast("chapter already downloaded");
             return;
         }
-        // A chapter has at most one row in Downloads. Pressing Download again
-        // for a paused or stopped row resumes that row instead of creating a
+        // A chapter has at most one row in Downloads. Match by library key and
+        // chapter id, never by title alone: two sources can have the same
+        // title and identical chapter labels. Pressing Download again for a
+        // paused or stopped row resumes that row instead of spawning a
         // duplicate worker.
-        if let Some(existing) = self.downloads.iter().find(|j| {
-            j.chapter == chapter.label() && j.title == manga.title
-        }) {
-            let id = existing.id;
-            let state = existing.state.clone();
+        let same_chapter = |j: &DlJob| j.key == key && j.request.chapter_id == chapter.id;
+        if let Some(pos) = self.downloads.iter().position(same_chapter) {
+            let id = self.downloads[pos].id;
+            let state = self.downloads[pos].state.clone();
             match state {
                 DlState::Queued | DlState::Running | DlState::Pausing => {
                     self.toast("download already in progress");
+                    return;
                 }
                 DlState::Paused => {
                     self.resume_download(id);
                     self.toast("download resumed");
+                    return;
                 }
                 DlState::Failed(_) | DlState::Cancelled => {
                     self.resume_download(id);
                     self.toast("retrying download");
+                    return;
                 }
-                DlState::Done => self.toast("chapter already downloaded"),
+                DlState::Done => {
+                    // The downloaded copy is gone (deleted from Offline or its
+                    // files removed), so this old completed row must not block
+                    // downloading the chapter again.
+                    self.downloads.remove(pos);
+                }
             }
-            return;
         }
         let source_name = self.source_name_of(manga);
 
@@ -3795,20 +3803,39 @@ impl Kalak {
                 generation,
                 err,
             } => {
+                let mut report_error = false;
                 if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
                     if job.generation != generation
                         || !matches!(job.state, DlState::Running | DlState::Pausing)
                     {
                         return;
                     }
-                    job.state = DlState::Failed(err.clone());
+                    job.state = match job.control.stop_reason() {
+                        Some(crate::download::StopReason::Cancelled) => DlState::Cancelled,
+                        Some(crate::download::StopReason::Paused) => DlState::Paused,
+                        None => {
+                            report_error = true;
+                            DlState::Failed(err.clone())
+                        }
+                    };
                 }
-                self.error(format!("download failed: {err}"));
+                if report_error {
+                    self.error(format!("download failed: {err}"));
+                }
             }
             Msg::DlPaused { id, generation } => {
                 if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
                     if job.generation == generation && job.state == DlState::Pausing {
-                        job.state = DlState::Paused;
+                        // A Stop click may race with the Paused acknowledgement.
+                        // Cancel wins so the row ends up terminated, not paused.
+                        job.state = if matches!(
+                            job.control.stop_reason(),
+                            Some(crate::download::StopReason::Cancelled)
+                        ) {
+                            DlState::Cancelled
+                        } else {
+                            DlState::Paused
+                        };
                     }
                 }
             }
