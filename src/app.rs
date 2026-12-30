@@ -402,8 +402,6 @@ pub struct Kalak {
     pub new_source_group_name: String,
     pub show_new_source_group: bool,
 
-    pub settings_proxy: String,
-    pub effective_proxy: String,
     config_dirty: bool,
     screen_fix_frames: u8,
     pub import_busy: bool,
@@ -458,8 +456,6 @@ impl Kalak {
             source_group_filter: None,
             new_source_group_name: String::new(),
             show_new_source_group: false,
-            settings_proxy: store.cfg.proxy.clone(),
-            effective_proxy: proxy.clone(),
             config_dirty: false,
             screen_fix_frames: 45,
             import_busy: false,
@@ -2505,25 +2501,6 @@ impl Kalak {
         self.store.clear_manga_progress(key);
         self.store.save_library();
         self.toast(format!("deleted '{}' from offline", entry.title));
-    }
-
-    /// Rebuild the download semaphore when the setting changes.
-    /// Rebuild the scraper client after the proxy field changes.
-    pub fn apply_proxy(&mut self) {
-        self.store.cfg.proxy = self.settings_proxy.trim().to_string();
-        self.store.save_config();
-        let effective = proxy_for(&self.store.cfg.proxy);
-        self.effective_proxy = effective.clone();
-        self.native_http = NativeHttp::with_proxy(Some(&effective));
-        self.images.clear_all_failed();
-        crate::challenge::close_all();
-        self.toast(if effective.is_empty() {
-            "proxy cleared (direct connections)".to_string()
-        } else {
-            format!("proxy: {effective}")
-        });
-        self.results.clear();
-        self.browse(1);
     }
 
     pub fn set_browse_card_size(&mut self, size: f32) {

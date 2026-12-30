@@ -154,12 +154,6 @@ impl ImageCache {
         self.failed.remove(key);
     }
 
-    /// Forget all cached failures (e.g. after switching proxy/network so a
-    /// transient old-client error does not stick for the rest of the session).
-    pub fn clear_all_failed(&mut self) {
-        self.failed.clear();
-    }
-
     #[allow(dead_code)]
     pub fn is_pending(&self, key: &str) -> bool {
         self.pending.contains_key(key)

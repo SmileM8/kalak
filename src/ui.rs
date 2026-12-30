@@ -285,26 +285,6 @@ fn top_bar(app: &mut Kalak, ctx: &egui::Context) {
                                 .color(ok()),
                         );
                     }
-                    let (dot, label): (Color32, String) = if app.effective_proxy.is_empty() {
-                        (muted_c(), "direct connection".to_string())
-                    } else {
-                        (ok(), "proxy active".to_string())
-                    };
-                    let galley = ui.painter().layout_no_wrap(
-                        label,
-                        egui::FontId::proportional(11.5),
-                        dot,
-                    );
-                    let pill = Vec2::new(galley.size().x + 30.0, 22.0);
-                    let (rect, _) = ui.allocate_exact_size(pill, Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(11), card());
-                    ui.painter()
-                        .circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.5, dot);
-                    ui.painter().galley(
-                        egui::pos2(rect.left() + 21.0, rect.center().y - galley.size().y / 2.0),
-                        galley,
-                        dot,
-                    );
                 });
             });
         });
@@ -3148,33 +3128,20 @@ fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
 // --------------------------------------------------------------------- settings
 
 fn settings(app: &mut Kalak, ui: &mut egui::Ui) {
-    ui.label(heading("Settings", 18.0));
+    ui.horizontal(|ui| {
+        ui.label(heading("Settings", 18.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Save settings").clicked() {
+                app.store.save_config();
+                app.toast("settings saved");
+            }
+        });
+    });
     ui.add_space(6.0);
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section(ui, "Sources");
-            ui.label(RichText::new("Native Rust scrapers — no Java, no server.").size(12.5).color(text()));
-            ui.horizontal(|ui| {
-                ui.label("Proxy");
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.settings_proxy)
-                        .hint_text("socks5h://127.0.0.1:1080")
-                        .desired_width(230.0),
-                );
-                if ui.button("Apply").clicked() {
-                    app.apply_proxy();
-                }
-                ui.label(muted(if app.effective_proxy.is_empty() {
-                    "using: direct connection".to_string()
-                } else {
-                    format!("using: {}", app.effective_proxy)
-                }));
-            });
-            ui.label(muted("Validate every scraper with:  kalak.exe --selftest"));
-
-            ui.add_space(10.0);
             section(ui, "Reader & cards");
             ui.horizontal(|ui| {
                 let mut card_w = app.store.cfg.browse_card_size;
@@ -3301,10 +3268,6 @@ fn settings(app: &mut Kalak, ui: &mut egui::Ui) {
                 app.store.cfg.show_nsfw = show_nsfw;
                 app.store.save_config();
                 app.sync_native_selection();
-            }
-            if ui.button("Save settings").clicked() {
-                app.store.save_config();
-                app.toast("settings saved");
             }
             ui.label(muted(
                 "interrupted chapter downloads resume from the last complete page",
