@@ -96,9 +96,16 @@ use the program. Only access content you are entitled to view.
 ## Build from source
 
 **Requirements:** Rust 1.80 or newer with Cargo, a C/C++ build toolchain for
-native dependencies, and Windows (the primary target; the UI and scraper code is
-otherwise largely portable). Network access to crates.io is needed the first
-time dependencies are fetched.
+native dependencies, and network access to crates.io the first time dependencies
+are fetched. Windows and Linux are supported. On Linux, install OpenSSL,
+pkg-config and the X11/Wayland development headers first:
+
+```bash
+sudo apt-get install pkg-config libssl-dev libx11-dev libxcursor-dev \
+  libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+```
+
+Build and run on either platform:
 
 ```powershell
 git clone https://github.com/SmileM8/kalak.git
@@ -107,9 +114,9 @@ cargo build --release
 cargo test
 ```
 
-The optimized executable is written to `target\release\kalak.exe`. Dependencies
-are pinned by `Cargo.lock`; no vendored third-party source is stored in this
-repository.
+The optimized executable is written to `target\release\kalak.exe` on Windows or
+`target/release/kalak` on Linux. Dependencies are pinned by `Cargo.lock`; no
+vendored third-party source is stored in this repository.
 
 `.cargo/config.toml` enables static linking of the MSVC C runtime for
 `x86_64-pc-windows-msvc`, producing a self-contained executable. `build.rs`

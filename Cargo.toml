@@ -12,7 +12,9 @@ keywords = ["manga", "reader", "egui", "desktop", "rust"]
 
 [dependencies]
 # GUI: wgpu primary, OpenGL (glow) fallback. Both renderers ship in eframe.
-eframe = { version = "0.31", features = ["wgpu"] }
+# x11 and wayland bring in winit's Linux window-system backends; Windows builds
+# simply ignore them.
+eframe = { version = "0.31", features = ["wgpu", "x11", "wayland"] }
 egui = "0.31"
 
 # HTTP for the Suwayomi GraphQL API + manga page/thumbnail/image fetching.
