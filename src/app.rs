@@ -2964,6 +2964,22 @@ impl Kalak {
         self.mark_config_dirty();
     }
 
+    /// Flip or reset chapter-list display order. This only affects how rows
+    /// are arranged; reading and next/previous navigation stay in chapter
+    /// number order.
+    pub fn set_chapters_reversed(&mut self, reversed: bool) {
+        if self.store.cfg.chapters_reversed == reversed {
+            return;
+        }
+        self.store.cfg.chapters_reversed = reversed;
+        self.store.save_config();
+        self.toast(if reversed {
+            "chapter order reversed — first chapter is at the top"
+        } else {
+            "chapter order reset"
+        });
+    }
+
     pub fn set_max_downloads(&mut self, max: usize) {
         let max = max.clamp(1, 8);
         if self.store.cfg.max_downloads == max {

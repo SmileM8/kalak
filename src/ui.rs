@@ -1347,6 +1347,8 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
     // toggle stay reachable at every height.
     let mut toggle_overview = false;
     let mut refresh_clicked = false;
+    let mut toggle_order = false;
+    let reversed = app.store.cfg.chapters_reversed;
     let overview_shown = plan.overview.is_some();
     let total_chapters = app.chapters.len();
     let chapters_loading = app.chapters_loading;
@@ -1374,6 +1376,22 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let order_label = if reversed {
+                    "Reset order"
+                } else {
+                    "First chapter first"
+                };
+                if ui
+                    .small_button(order_label)
+                    .on_hover_text(if reversed {
+                        "Restore the normal chapter order"
+                    } else {
+                        "Flip the list so the first chapter is at the top"
+                    })
+                    .clicked()
+                {
+                    toggle_order = true;
+                }
                 let label = if overview_shown {
                     "Hide overview"
                 } else {
@@ -1394,6 +1412,9 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
     if refresh_clicked {
         app.refresh_detail();
+    }
+    if toggle_order {
+        app.set_chapters_reversed(!reversed);
     }
 
     let list_w = ui.available_width();
@@ -1440,8 +1461,9 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 let chapters: &[Chapter] = &app.chapters;
                 let store = &app.store;
                 let latest = latest_progress_key.as_deref();
+                let count = chapters.len();
                 egui::ScrollArea::vertical()
-                    .id_salt("chapter-list")
+                    .id_salt(("chapter-list", reversed))
                     .auto_shrink([false, false])
                     .max_height(list_h)
                     .min_scrolled_height(0.0)
@@ -1449,7 +1471,7 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
                     .show_rows(ui, row_h, chapters.len(), |ui, range| {
                         let mut clicked: Option<ChapterAction> = None;
                         for i in range {
-                            let ch = &chapters[i];
+                            let ch = &chapters[if reversed { count - 1 - i } else { i }];
                             let progress_key = crate::store::chapter_progress_key(
                                 &manga_key,
                                 &ch.id.to_string(),
@@ -5014,6 +5036,8 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
 
     let mut toggle_overview = false;
+    let mut toggle_order = false;
+    let reversed = app.store.cfg.chapters_reversed;
     let overview_shown = plan.overview.is_some();
     let offline_loading = app.offline_loading;
     ui.allocate_ui_with_layout(
@@ -5040,6 +5064,22 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 ui.label(muted("no chapters saved yet"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let order_label = if reversed {
+                    "Reset order"
+                } else {
+                    "First chapter first"
+                };
+                if ui
+                    .small_button(order_label)
+                    .on_hover_text(if reversed {
+                        "Restore the normal chapter order"
+                    } else {
+                        "Flip the list so the first chapter is at the top"
+                    })
+                    .clicked()
+                {
+                    toggle_order = true;
+                }
                 let label = if overview_shown {
                     "Hide overview"
                 } else {
@@ -5054,6 +5094,9 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
     if toggle_overview {
         let next: u8 = if overview_shown { 2 } else { 1 };
         ui.data_mut(|d| d.insert_temp(pref_id, next));
+    }
+    if toggle_order {
+        app.set_chapters_reversed(!reversed);
     }
 
     let list_w = ui.available_width();
@@ -5092,8 +5135,9 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, CHAPTER_ROW_GAP);
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                 let latest = latest_progress_key.as_deref();
+                let count = rows.len();
                 egui::ScrollArea::vertical()
-                    .id_salt("offline-chapters")
+                    .id_salt(("offline-chapters", reversed))
                     .auto_shrink([false, false])
                     .max_height(list_h)
                     .min_scrolled_height(0.0)
@@ -5101,7 +5145,7 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
                     .show_rows(ui, row_h, rows.len(), |ui, range| {
                         let mut clicked: Option<OfflineAction> = None;
                         for i in range {
-                            let row = &rows[i];
+                            let row = &rows[if reversed { count - 1 - i } else { i }];
                             // Progress can be saved under the remote id (online
                             // read) or the local download id (offline read).
                             let mut progress_key =

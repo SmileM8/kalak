@@ -110,6 +110,9 @@ pub struct Config {
     pub reader_zoom: f32,
     /// true = fit width (zoomed in), false = fit the whole page.
     pub reader_fit_width: bool,
+    /// Flip chapter lists so the first chapter is at the top. Off keeps each
+    /// list in its normal order; the detail toolbar can reset it any time.
+    pub chapters_reversed: bool,
     /// SOCKS5/HTTP proxy for the built-in sources, e.g. socks5h://<proxy-host>:<port>.
     /// Empty means "detect the Windows system proxy at startup".
     pub proxy: String,
@@ -141,6 +144,7 @@ impl Default for Config {
             engine: "native".to_string(),
             reader_zoom: 1.0,
             reader_fit_width: false,
+            chapters_reversed: false,
             proxy: String::new(),
             browse_card_size: 144.0,
             offline_card_size: 176.0,
@@ -1642,6 +1646,19 @@ mod tests {
         assert!(!store.set_group_membership("missing", "Weekend", true));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chapter_order_preference_defaults_to_normal_and_round_trips() {
+        let old: Config = serde_json::from_str(r#"{"reader_zoom":1.25}"#).unwrap();
+        assert!(!old.chapters_reversed);
+        let cfg = Config {
+            chapters_reversed: true,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let again: Config = serde_json::from_str(&json).unwrap();
+        assert!(again.chapters_reversed);
     }
 
     #[test]
