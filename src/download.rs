@@ -11,7 +11,9 @@ use crate::store::{self, LocalChapter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
+#[derive(Clone)]
 pub struct DownloadRequest {
     pub manga_id: i64,
     /// Explicit page URLs (native scraper). Empty means "ask the backend".
@@ -28,8 +30,102 @@ pub struct DownloadRequest {
 
 pub enum DlEvent {
     Progress { done: usize, total: usize },
+    Paused,
+    Cancelled,
     Done(LocalChapter),
     Failed(String),
+}
+
+/// Why an in-flight download stopped before completion. A paused download can
+/// be resumed from its staged pages; a cancelled one is finished from the
+/// caller's point of view until the user starts it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    Paused,
+    Cancelled,
+}
+
+/// Shared pause/cancel switches for one chapter download attempt. The task
+/// polls these while waiting on the network, so pausing or stopping does not
+/// have to wait for a slow request to finish.
+#[derive(Clone)]
+pub struct DownloadControl {
+    pause: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for DownloadControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DownloadControl {
+    pub fn new() -> Self {
+        Self {
+            pause: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn pause(&self) {
+        self.pause.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Clear both switches before starting a fresh attempt for the same job.
+    pub fn reset(&self) {
+        self.pause.store(false, Ordering::Relaxed);
+        self.cancel.store(false, Ordering::Relaxed);
+    }
+
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        if self.cancel.load(Ordering::Relaxed) {
+            Some(StopReason::Cancelled)
+        } else if self.pause.load(Ordering::Relaxed) {
+            Some(StopReason::Paused)
+        } else {
+            None
+        }
+    }
+
+    /// Resolves as soon as either switch is set. Short sleeps keep the check
+    /// cheap while still noticing a click almost immediately.
+    pub async fn stopped(&self) -> StopReason {
+        loop {
+            if let Some(reason) = self.stop_reason() {
+                return reason;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+}
+
+enum DownloadError {
+    Stopped(StopReason),
+    Failed(String),
+}
+
+impl From<String> for DownloadError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for DownloadError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_string())
+    }
+}
+
+fn check_stop(control: &DownloadControl) -> Result<(), DownloadError> {
+    match control.stop_reason() {
+        Some(reason) => Err(DownloadError::Stopped(reason)),
+        None => Ok(()),
+    }
 }
 
 fn extension_for(url: &str) -> &'static str {
@@ -76,13 +172,15 @@ pub async fn run(
     api: Api,
     native: crate::native::NativeHttp,
     req: DownloadRequest,
-    cancel: Arc<AtomicBool>,
+    control: DownloadControl,
     on: impl Fn(DlEvent) + Send + Sync + 'static,
 ) {
-    let result = download_inner(&api, &native, &req, &cancel, &on).await;
+    let result = download_inner(&api, &native, &req, &control, &on).await;
     match result {
         Ok(ch) => on(DlEvent::Done(ch)),
-        Err(e) => on(DlEvent::Failed(e)),
+        Err(DownloadError::Stopped(StopReason::Paused)) => on(DlEvent::Paused),
+        Err(DownloadError::Stopped(StopReason::Cancelled)) => on(DlEvent::Cancelled),
+        Err(DownloadError::Failed(message)) => on(DlEvent::Failed(message)),
     }
 }
 
@@ -91,7 +189,9 @@ async fn fetch_page(
     native: &crate::native::NativeHttp,
     url: &str,
     referer: Option<&str>,
-) -> Result<Vec<u8>, String> {
+    control: &DownloadControl,
+) -> Result<Vec<u8>, DownloadError> {
+    check_stop(control)?;
     // Pages already fetched while reading live in the persistent page cache.
     // Reuse them so a chapter that was read completely downloads from disk
     // without re-downloading a single image. Partially read chapters only hit
@@ -102,14 +202,26 @@ async fn fetch_page(
     let mut last = String::from("page fetch failed");
     for attempt in 0..3u32 {
         if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(400u64 << attempt)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(400u64 << attempt)) => {}
+                reason = control.stopped() => return Err(DownloadError::Stopped(reason)),
+            }
         }
-        let fetched = match referer {
-            Some(r) => native.get_bytes(url, Some(r)).await,
-            None => api.fetch_bytes(url).await,
+        check_stop(control)?;
+        let fetched = if let Some(r) = referer {
+            tokio::select! {
+                result = native.get_bytes(url, Some(r)) => result,
+                reason = control.stopped() => return Err(DownloadError::Stopped(reason)),
+            }
+        } else {
+            tokio::select! {
+                result = api.fetch_bytes(url) => result,
+                reason = control.stopped() => return Err(DownloadError::Stopped(reason)),
+            }
         };
         match fetched {
             Ok(b) if !b.is_empty() => {
+                check_stop(control)?;
                 // Validate by decoding: a 200 HTML error page or truncated
                 // body must never be packed into a chapter or cached.
                 if image::load_from_memory(&b).is_ok() {
@@ -122,18 +234,22 @@ async fn fetch_page(
             Err(e) => last = e,
         }
     }
-    Err(last)
+    Err(DownloadError::Failed(last))
 }
 
 async fn download_inner(
     api: &Api,
     native: &crate::native::NativeHttp,
     req: &DownloadRequest,
-    cancel: &Arc<AtomicBool>,
+    control: &DownloadControl,
     on: &impl Fn(DlEvent),
-) -> Result<LocalChapter, String> {
+) -> Result<LocalChapter, DownloadError> {
+    check_stop(control)?;
     let pages = if req.pages.is_empty() {
-        api.chapter_pages(req.chapter_id).await?
+        tokio::select! {
+            result = api.chapter_pages(req.chapter_id) => result?,
+            reason = control.stopped() => return Err(DownloadError::Stopped(reason)),
+        }
     } else {
         req.pages.clone()
     };
@@ -145,9 +261,7 @@ async fn download_inner(
     on(DlEvent::Progress { done, total });
 
     for (i, url) in pages.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled — press Download again to resume".to_string());
-        }
+        check_stop(control)?;
         let page = staging.join(page_file_name(i, url));
             // Resume: only trust a staged page that is non-empty *and* still
             // decodes as an image. A crash mid-write leaves a truncated file
@@ -158,13 +272,14 @@ async fn download_inner(
                 }
                 let _ = std::fs::remove_file(&page);
             }
-            let bytes = fetch_page(api, native, url, req.referer.as_deref()).await?;
+            let bytes = fetch_page(api, native, url, req.referer.as_deref(), control).await?;
+            check_stop(control)?;
             // Atomic per-page write: a crash cannot leave a half-written file
             // under the final page name (and stray .part files are ignored).
             let tmp = staging.join(format!(".page-{}.part", i + 1));
             if let Err(e) = std::fs::write(&tmp, &bytes) {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(format!("write failed: {e}"));
+                return Err(format!("write failed: {e}").into());
             }
             std::fs::rename(&tmp, &page).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
@@ -177,9 +292,7 @@ async fn download_inner(
         });
     }
 
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled — press Download again to resume".to_string());
-    }
+    check_stop(control)?;
 
     let target = store::chapter_target(
         &req.source_name,
@@ -206,7 +319,8 @@ async fn download_inner(
             return Err(format!(
                 "chapter is incomplete ({} of {total} pages)",
                 files.len()
-            ));
+            )
+            .into());
         }
         files.sort_by(|a, b| {
             let an = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -289,6 +403,78 @@ mod tests {
         assert!(s.contains("library/Src/Some_ Manga [42]/Ch 1.parts"), "{s}");
     }
 
+    #[tokio::test]
+    async fn pause_and_cancel_signals_are_distinct_resettable_and_wake_waiters() {
+        let control = DownloadControl::new();
+        assert_eq!(control.stop_reason(), None);
+
+        let signalling = control.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            signalling.pause();
+        });
+        let reason = tokio::time::timeout(Duration::from_secs(1), control.stopped())
+            .await
+            .expect("pause should wake the waiting download");
+        assert_eq!(reason, StopReason::Paused);
+        task.await.unwrap();
+
+        // Cancel wins over pause so Stop works while a Pausing request is
+        // still being acknowledged.
+        control.cancel();
+        assert_eq!(control.stop_reason(), Some(StopReason::Cancelled));
+        control.reset();
+        assert_eq!(control.stop_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn stopped_attempts_return_events_without_touching_network_or_disk() {
+        let request = || DownloadRequest {
+            manga_id: 42,
+            pages: vec!["http://127.0.0.1:9/never-fetched.png".into()],
+            referer: None,
+            title: "Never Written".into(),
+            source_name: "test".into(),
+            chapter_id: 9,
+            chapter_name: "Chapter 9".into(),
+            chapter_number: 9.0,
+            as_cbz: true,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pause = DownloadControl::new();
+        pause.pause();
+        let tx_pause = tx.clone();
+        run(
+            Api::new("http://127.0.0.1:9"),
+            crate::native::NativeHttp::new(),
+            request(),
+            pause,
+            move |event| {
+                if matches!(event, DlEvent::Paused) {
+                    let _ = tx_pause.send(StopReason::Paused);
+                }
+            },
+        )
+        .await;
+        assert_eq!(rx.try_recv().ok(), Some(StopReason::Paused));
+
+        let cancel = DownloadControl::new();
+        cancel.cancel();
+        run(
+            Api::new("http://127.0.0.1:9"),
+            crate::native::NativeHttp::new(),
+            request(),
+            cancel,
+            move |event| {
+                if matches!(event, DlEvent::Cancelled) {
+                    let _ = tx.send(StopReason::Cancelled);
+                }
+            },
+        )
+        .await;
+        assert_eq!(rx.try_recv().ok(), Some(StopReason::Cancelled));
+    }
+
     /// End-to-end proof of the cache-reuse requirement. Run in an isolated
     /// home so it never touches the real library:
     /// `KALAK_HOME=<temp dir> cargo test --offline download_reuses_cached_pages -- --ignored`.
@@ -337,17 +523,17 @@ mod tests {
         };
         let api = Api::new("http://127.0.0.1:9");
         let native = crate::native::NativeHttp::new();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let control = DownloadControl::new();
         let tx2 = tx.clone();
         let started = std::time::Instant::now();
-        crate::download::run(api, native, req, cancel, move |ev| match ev {
+        crate::download::run(api, native, req, control, move |ev| match ev {
             DlEvent::Done(ch) => {
                 let _ = tx2.send(Ok(ch));
             }
             DlEvent::Failed(e) => {
                 let _ = tx2.send(Err(e));
             }
-            DlEvent::Progress { .. } => {}
+            DlEvent::Progress { .. } | DlEvent::Paused | DlEvent::Cancelled => {}
         })
         .await;
         let result = rx.recv_timeout(std::time::Duration::from_secs(10));

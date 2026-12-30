@@ -3018,32 +3018,77 @@ fn library_list_row(app: &mut Kalak, ui: &mut egui::Ui, entry: &LibraryEntry) {
 // -------------------------------------------------------------------- downloads
 
 fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    let active = app
+        .downloads
+        .iter()
+        .filter(|j| matches!(j.state, DlState::Queued | DlState::Running | DlState::Pausing))
+        .count();
+    let paused = app
+        .downloads
+        .iter()
+        .filter(|j| j.state == DlState::Paused)
+        .count();
+    let finished = app.downloads.iter().any(|j| {
+        matches!(
+            j.state,
+            DlState::Done | DlState::Failed(_) | DlState::Cancelled
+        )
+    });
+    let can_pause = app
+        .downloads
+        .iter()
+        .any(|j| matches!(j.state, DlState::Queued | DlState::Running));
+    let can_stop = active > 0 || paused > 0;
+
+    ui.horizontal_wrapped(|ui| {
         if app.detail.is_some() && ui.button("Back to manga").clicked() {
             app.tab = Tab::Browse;
         }
         ui.label(heading("Downloads", 18.0));
         ui.add_space(6.0);
-        if ui.button("Clear finished").clicked() {
+        if ui
+            .add_enabled(can_pause, egui::Button::new("Pause all"))
+            .on_hover_text("Pause every queued and running download")
+            .clicked()
+        {
+            app.pause_all_downloads();
+        }
+        if ui
+            .add_enabled(paused > 0, egui::Button::new("Resume all"))
+            .on_hover_text("Resume every paused download")
+            .clicked()
+        {
+            app.resume_all_downloads();
+        }
+        if ui
+            .add_enabled(can_stop, egui::Button::new("Stop all"))
+            .on_hover_text("Terminate every queued, running or paused download")
+            .clicked()
+        {
+            app.cancel_all_downloads();
+        }
+        if ui
+            .add_enabled(finished, egui::Button::new("Clear finished"))
+            .clicked()
+        {
             app.clear_finished_downloads();
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let active = app
-                .downloads
-                .iter()
-                .filter(|j| matches!(j.state, DlState::Running | DlState::Queued))
-                .count();
-            ui.label(muted(format!("{active} active")));
-            ui.label(muted(format!(
-                "saving as {}",
-                if app.store.cfg.download_as_cbz { ".cbz" } else { "image folders" }
-            )));
-        });
+        let mut summary = format!("{active} active");
+        if paused > 0 {
+            summary.push_str(&format!(" · {paused} paused"));
+        }
+        ui.label(muted(summary));
+        ui.label(muted(format!(
+            "· saving as {}",
+            if app.store.cfg.download_as_cbz { ".cbz" } else { "image folders" }
+        )));
     });
     ui.add_space(6.0);
 
     if app.downloads.is_empty() {
-        ui.label(muted("No downloads yet. Open a manga and press “Download all”."));
+        ui.label(muted(
+            "No downloads yet. Open a manga and press “Download” or “Download all”.",
+        ));
         return;
     }
 
@@ -3072,7 +3117,7 @@ fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
                     ui.horizontal(|ui| {
                         let full = ui.available_width();
                         let label = ui.add_sized(
-                            [(full - 210.0).max(120.0), 18.0],
+                            [(full - 110.0).max(120.0), 18.0],
                             egui::Label::new(
                                 RichText::new(truncate(&format!("{title} — {chapter}"), 90))
                                     .size(12.5)
@@ -3086,41 +3131,28 @@ fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
                         }
                         label.on_hover_text("Open this manga in Browse");
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if matches!(state, DlState::Running | DlState::Queued)
-                                && ui.small_button("Cancel").clicked()
-                            {
-                                app.cancel_download(id);
-                            }
-                            match &state {
-                                DlState::Queued => {
-                                    ui.label(muted("queued"));
-                                }
-                                DlState::Running => {
-                                    ui.label(muted(format!("{done}/{total}")));
-                                }
-                                DlState::Done => {
-                                    ui.label(
-                                        RichText::new(format!("done · {total} pages"))
-                                            .size(10.5)
-                                            .color(ok()),
-                                    );
-                                }
-                                DlState::Failed(e) => {
-                                    ui.label(
-                                        RichText::new(truncate(e, 40)).size(10.5).color(accent()),
-                                    );
-                                }
-                            }
+                            let (status, color) = match &state {
+                                DlState::Queued => ("queued", muted_c()),
+                                DlState::Running => ("downloading", Color32::from_rgb(120, 160, 255)),
+                                DlState::Pausing => ("pausing…", warn()),
+                                DlState::Paused => ("paused", warn()),
+                                DlState::Done => ("done", ok()),
+                                DlState::Failed(_) => ("failed", accent()),
+                                DlState::Cancelled => ("stopped", muted_c()),
+                            };
+                            ui.label(RichText::new(status).size(10.5).color(color));
                         });
                     });
                     let frac = if total == 0 {
                         0.0
                     } else {
-                        done as f32 / total as f32
+                        (done as f32 / total as f32).clamp(0.0, 1.0)
                     };
-                    let color = match state {
+                    let color = match &state {
                         DlState::Failed(_) => accent(),
                         DlState::Done => ok(),
+                        DlState::Paused | DlState::Pausing => warn(),
+                        DlState::Cancelled => muted_c(),
                         _ => Color32::from_rgb(120, 160, 255),
                     };
                     ui.add(
@@ -3128,6 +3160,80 @@ fn downloads(app: &mut Kalak, ui: &mut egui::Ui) {
                             .desired_width(ui.available_width())
                             .fill(color),
                     );
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            match &state {
+                                DlState::Queued | DlState::Running | DlState::Pausing => {
+                                    if ui
+                                        .small_button("✕ Stop")
+                                        .on_hover_text("Stop this download")
+                                        .clicked()
+                                    {
+                                        app.cancel_download(id);
+                                    }
+                                    if state == DlState::Running
+                                        && ui
+                                            .small_button("Pause")
+                                            .on_hover_text("Pause after the current network wait")
+                                            .clicked()
+                                    {
+                                        app.pause_download(id);
+                                    }
+                                }
+                                DlState::Paused => {
+                                    if ui
+                                        .small_button("✕ Stop")
+                                        .on_hover_text("Stop this download")
+                                        .clicked()
+                                    {
+                                        app.cancel_download(id);
+                                    }
+                                    if ui
+                                        .small_button("Resume")
+                                        .on_hover_text("Continue from the pages already saved")
+                                        .clicked()
+                                    {
+                                        app.resume_download(id);
+                                    }
+                                }
+                                DlState::Failed(_) | DlState::Cancelled => {
+                                    if ui
+                                        .small_button("Retry")
+                                        .on_hover_text("Continue from the pages already saved")
+                                        .clicked()
+                                    {
+                                        app.resume_download(id);
+                                    }
+                                }
+                                DlState::Done => {}
+                            }
+                            let detail = match &state {
+                                DlState::Queued => "waiting for a download slot".to_string(),
+                                DlState::Running => {
+                                    if total > 0 {
+                                        format!("{done} of {total} pages")
+                                    } else {
+                                        "resolving chapter pages…".to_string()
+                                    }
+                                }
+                                DlState::Pausing => "stopping at a safe point…".to_string(),
+                                DlState::Paused => {
+                                    if total > 0 {
+                                        format!("{done} of {total} pages saved for resume")
+                                    } else {
+                                        "paused before pages were loaded".to_string()
+                                    }
+                                }
+                                DlState::Done => format!("{total} pages saved offline"),
+                                DlState::Failed(e) => truncate(e, 72),
+                                DlState::Cancelled => {
+                                    "stopped — Retry continues from completed pages".to_string()
+                                }
+                            };
+                            ui.label(muted(detail));
+                        });
+                    });
                 });
                 ui.add_space(3.0);
             }

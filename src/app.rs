@@ -14,9 +14,7 @@ use crate::model::{Chapter, Extension, Manga, Source};
 use crate::server::{self, Server, ServerStatus};
 use crate::store::{self, LibraryEntry, LocalChapter, Store};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
-use tokio::sync::Semaphore;
+use std::sync::{mpsc, OnceLock};
 
 static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
@@ -100,15 +98,25 @@ pub struct DlJob {
     pub done: usize,
     pub total: usize,
     pub state: DlState,
-    pub cancel: Arc<AtomicBool>,
+    pub control: crate::download::DownloadControl,
+    pub request: crate::download::DownloadRequest,
+    pub source_id: i64,
+    pub chapter_url: String,
+    pub native_pages: bool,
+    /// Incremented for every attempt. Late messages from an older attempt are
+    /// ignored, so Retry can never mix progress with a cancelled run.
+    pub generation: u64,
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum DlState {
     Queued,
     Running,
+    Pausing,
+    Paused,
     Done,
     Failed(String),
+    Cancelled,
 }
 
 pub struct Toast {
@@ -274,16 +282,27 @@ pub enum Msg {
     Screenshot(Result<String, String>),
     DlProgress {
         id: u64,
+        generation: u64,
         done: usize,
         total: usize,
     },
     DlDone {
         id: u64,
+        generation: u64,
         chapter: LocalChapter,
     },
     DlFailed {
         id: u64,
+        generation: u64,
         err: String,
+    },
+    DlPaused {
+        id: u64,
+        generation: u64,
+    },
+    DlCancelled {
+        id: u64,
+        generation: u64,
     },
     CbzPicked(Option<PathBuf>),
     /// Background folder scan finished: (root, prepared entries, total pages).
@@ -375,7 +394,6 @@ pub struct Kalak {
     // downloads
     pub downloads: Vec<DlJob>,
     next_dl_id: u64,
-    dl_sem: Arc<Semaphore>,
 
     // settings widgets
     pub catalogue: Vec<StoreExtension>,
@@ -464,7 +482,6 @@ impl Kalak {
             boot_retries: 0,
             server_pct: None,
             provisioning: None,
-            dl_sem: Arc::new(Semaphore::new(store.cfg.max_downloads.max(1))),
             store,
             images: ImageCache::default(),
             logo: None,
@@ -2077,30 +2094,34 @@ impl Kalak {
             self.toast("chapter already downloaded");
             return;
         }
-        let busy = self.downloads.iter().any(|j| {
-            matches!(j.state, DlState::Queued | DlState::Running)
-                && j.chapter == chapter.label()
-                && j.title == manga.title
-        });
-        if busy {
+        // A chapter has at most one row in Downloads. Pressing Download again
+        // for a paused or stopped row resumes that row instead of creating a
+        // duplicate worker.
+        if let Some(existing) = self.downloads.iter().find(|j| {
+            j.chapter == chapter.label() && j.title == manga.title
+        }) {
+            let id = existing.id;
+            let state = existing.state.clone();
+            match state {
+                DlState::Queued | DlState::Running | DlState::Pausing => {
+                    self.toast("download already in progress");
+                }
+                DlState::Paused => {
+                    self.resume_download(id);
+                    self.toast("download resumed");
+                }
+                DlState::Failed(_) | DlState::Cancelled => {
+                    self.resume_download(id);
+                    self.toast("retrying download");
+                }
+                DlState::Done => self.toast("chapter already downloaded"),
+            }
             return;
         }
         let source_name = self.source_name_of(manga);
 
         let id = self.next_dl_id;
         self.next_dl_id += 1;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.downloads.push(DlJob {
-            id,
-            key: manga.key(),
-            title: manga.title.clone(),
-            chapter: chapter.label().to_string(),
-            done: 0,
-            total: 0,
-            state: DlState::Queued,
-            cancel: cancel.clone(),
-        });
-
         let native_pages = self.engine == EngineKind::Native;
         let req = crate::download::DownloadRequest {
             manga_id: manga.id,
@@ -2113,52 +2134,136 @@ impl Kalak {
             chapter_number: chapter.chapter_number,
             as_cbz: self.store.cfg.download_as_cbz,
         };
+        self.downloads.push(DlJob {
+            id,
+            key: manga.key(),
+            title: manga.title.clone(),
+            chapter: chapter.label().to_string(),
+            done: 0,
+            total: 0,
+            state: DlState::Queued,
+            control: crate::download::DownloadControl::new(),
+            request: req,
+            source_id: manga.source_id,
+            chapter_url: chapter.url.clone(),
+            native_pages,
+            generation: 0,
+        });
+        self.pump_downloads();
+    }
+
+    /// Start queued rows until the configured download concurrency is reached.
+    /// Queueing used to spawn a task per chapter that sat waiting on a
+    /// semaphore; keeping the queue in app state means paused/stopped queued
+    /// rows never hold a worker, and slots open immediately when one ends.
+    fn pump_downloads(&mut self) {
+        let limit = self.store.cfg.max_downloads.max(1);
+        let busy = self
+            .downloads
+            .iter()
+            .filter(|j| matches!(j.state, DlState::Running | DlState::Pausing))
+            .count();
+        let free = limit.saturating_sub(busy);
+        if free == 0 {
+            return;
+        }
+        let start: Vec<u64> = self
+            .downloads
+            .iter()
+            .filter(|j| j.state == DlState::Queued)
+            .take(free)
+            .map(|j| j.id)
+            .collect();
+        for id in start {
+            self.start_download_attempt(id);
+        }
+    }
+
+    fn start_download_attempt(&mut self, id: u64) {
+        let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        if job.state != DlState::Queued {
+            return;
+        }
+        job.generation = job.generation.wrapping_add(1).max(1);
+        let generation = job.generation;
+        job.control.reset();
+        let control = job.control.clone();
+        let mut req = job.request.clone();
+        let native_pages = job.native_pages;
+        let source_id = job.source_id;
+        let chapter_url = job.chapter_url.clone();
+        job.state = DlState::Running;
+
         let api = self.api.clone();
         let native = self.native_http.clone();
         let tx = self.tx.clone();
-        let sem = self.dl_sem.clone();
         let ctx = self.ctx.clone();
-        let chapter_url = chapter.url.clone();
-        let source_id = manga.source_id;
         rt().spawn(async move {
-            let _permit = sem.acquire_owned().await.ok();
             let on = {
                 let tx = tx.clone();
                 let ctx = ctx.clone();
                 move |ev: crate::download::DlEvent| {
                     let msg = match ev {
                         crate::download::DlEvent::Progress { done, total } => {
-                            Msg::DlProgress { id, done, total }
+                            Msg::DlProgress {
+                                id,
+                                generation,
+                                done,
+                                total,
+                            }
                         }
-                        crate::download::DlEvent::Done(ch) => Msg::DlDone { id, chapter: ch },
-                        crate::download::DlEvent::Failed(err) => Msg::DlFailed { id, err },
+                        crate::download::DlEvent::Done(ch) => Msg::DlDone {
+                            id,
+                            generation,
+                            chapter: ch,
+                        },
+                        crate::download::DlEvent::Failed(err) => Msg::DlFailed {
+                            id,
+                            generation,
+                            err,
+                        },
+                        crate::download::DlEvent::Paused => Msg::DlPaused { id, generation },
+                        crate::download::DlEvent::Cancelled => {
+                            Msg::DlCancelled { id, generation }
+                        }
                     };
                     let _ = tx.send(msg);
                     ctx.request_repaint();
                 }
             };
             // Native chapters resolve their page URLs through the scraper first.
-            let mut req = req;
             if native_pages {
-                if let Some(src) = native::source(source_id as usize) {
-                    match native::pages(&native, src, &chapter_url).await {
-                        Ok(pages) => {
-                            req.pages = pages;
-                            req.referer = Some(site_referer(src));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Msg::DlFailed {
-                                id,
-                                err: format!("pages: {e}"),
-                            });
-                            ctx.request_repaint();
-                            return;
-                        }
+                let resolved = tokio::select! {
+                    result = async {
+                        let Some(src) = native::source(source_id as usize) else {
+                            return Err("unknown source".to_string());
+                        };
+                        native::pages(&native, src, &chapter_url)
+                            .await
+                            .map(|pages| (pages, site_referer(src)))
+                    } => result,
+                    reason = control.stopped() => {
+                        on(match reason {
+                            crate::download::StopReason::Paused => crate::download::DlEvent::Paused,
+                            crate::download::StopReason::Cancelled => crate::download::DlEvent::Cancelled,
+                        });
+                        return;
+                    }
+                };
+                match resolved {
+                    Ok((pages, referer)) => {
+                        req.pages = pages;
+                        req.referer = Some(referer);
+                    }
+                    Err(e) => {
+                        on(crate::download::DlEvent::Failed(format!("pages: {e}")));
+                        return;
                     }
                 }
             }
-            crate::download::run(api, native, req, cancel, on).await;
-            ctx.request_repaint();
+            crate::download::run(api, native, req, control, on).await;
         });
     }
 
@@ -2179,14 +2284,85 @@ impl Kalak {
     }
 
     pub fn cancel_download(&mut self, id: u64) {
-        if let Some(job) = self.downloads.iter().find(|j| j.id == id) {
-            job.cancel.store(true, Ordering::Relaxed);
+        let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        match job.state {
+            DlState::Queued | DlState::Paused => job.state = DlState::Cancelled,
+            DlState::Running | DlState::Pausing => job.control.cancel(),
+            DlState::Done | DlState::Failed(_) | DlState::Cancelled => {}
+        }
+    }
+
+    /// Stop one job for now. Queued jobs pause immediately; a running request
+    /// acknowledges within a few frames and releases its concurrency slot.
+    pub fn pause_download(&mut self, id: u64) {
+        let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        match job.state {
+            DlState::Queued => job.state = DlState::Paused,
+            DlState::Running => {
+                job.state = DlState::Pausing;
+                job.control.pause();
+            }
+            _ => {}
+        }
+    }
+
+    /// Resume a paused row, or retry a failed/stopped one, from its staged
+    /// pages so completed pages are not fetched again.
+    pub fn resume_download(&mut self, id: u64) {
+        let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        if matches!(job.state, DlState::Paused | DlState::Failed(_) | DlState::Cancelled) {
+            job.control.reset();
+            job.state = DlState::Queued;
+        }
+        self.pump_downloads();
+    }
+
+    pub fn pause_all_downloads(&mut self) {
+        for job in &mut self.downloads {
+            match job.state {
+                DlState::Queued => job.state = DlState::Paused,
+                DlState::Running => {
+                    job.state = DlState::Pausing;
+                    job.control.pause();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn resume_all_downloads(&mut self) {
+        for job in &mut self.downloads {
+            if job.state == DlState::Paused {
+                job.control.reset();
+                job.state = DlState::Queued;
+            }
+        }
+        self.pump_downloads();
+    }
+
+    pub fn cancel_all_downloads(&mut self) {
+        for job in &mut self.downloads {
+            match job.state {
+                DlState::Queued | DlState::Paused => job.state = DlState::Cancelled,
+                DlState::Running | DlState::Pausing => job.control.cancel(),
+                _ => {}
+            }
         }
     }
 
     pub fn clear_finished_downloads(&mut self) {
-        self.downloads
-            .retain(|j| !matches!(j.state, DlState::Done | DlState::Failed(_)));
+        self.downloads.retain(|j| {
+            !matches!(
+                j.state,
+                DlState::Done | DlState::Failed(_) | DlState::Cancelled
+            )
+        });
     }
 
     pub fn delete_download(&mut self, key: &str, chapter_id: i64) {
@@ -2771,8 +2947,8 @@ impl Kalak {
             return;
         }
         self.store.cfg.max_downloads = max;
-        self.dl_sem = Arc::new(Semaphore::new(max));
         self.mark_config_dirty();
+        self.pump_downloads();
     }
 
     // ------------------------------------------------------------ groups
@@ -3224,6 +3400,7 @@ impl Kalak {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(msg);
         }
+        self.pump_downloads();
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -3492,16 +3669,34 @@ impl Kalak {
                 Ok(path) => self.toast(format!("saved {path}")),
                 Err(e) => self.error(format!("screenshot: {e}")),
             },
-            Msg::DlProgress { id, done, total } => {
+            Msg::DlProgress {
+                id,
+                generation,
+                done,
+                total,
+            } => {
                 if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
+                    if job.generation != generation
+                        || !matches!(job.state, DlState::Running | DlState::Pausing)
+                    {
+                        return;
+                    }
                     job.done = done;
                     job.total = total;
-                    job.state = DlState::Running;
                 }
             }
-            Msg::DlDone { id, chapter } => {
+            Msg::DlDone {
+                id,
+                generation,
+                chapter,
+            } => {
                 let mut key = None;
                 if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
+                    if job.generation != generation
+                        || !matches!(job.state, DlState::Running | DlState::Pausing)
+                    {
+                        return;
+                    }
                     job.state = DlState::Done;
                     job.done = job.total;
                     key = Some(job.key.clone());
@@ -3511,11 +3706,36 @@ impl Kalak {
                     self.store.save_library();
                 }
             }
-            Msg::DlFailed { id, err } => {
+            Msg::DlFailed {
+                id,
+                generation,
+                err,
+            } => {
                 if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
+                    if job.generation != generation
+                        || !matches!(job.state, DlState::Running | DlState::Pausing)
+                    {
+                        return;
+                    }
                     job.state = DlState::Failed(err.clone());
                 }
                 self.error(format!("download failed: {err}"));
+            }
+            Msg::DlPaused { id, generation } => {
+                if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
+                    if job.generation == generation && job.state == DlState::Pausing {
+                        job.state = DlState::Paused;
+                    }
+                }
+            }
+            Msg::DlCancelled { id, generation } => {
+                if let Some(job) = self.downloads.iter_mut().find(|j| j.id == id) {
+                    if job.generation == generation
+                        && matches!(job.state, DlState::Running | DlState::Pausing)
+                    {
+                        job.state = DlState::Cancelled;
+                    }
+                }
             }
             Msg::CbzPicked(Some(path)) => self.import_cbz(path),
             Msg::CbzPicked(None) => self.import_busy = false,
