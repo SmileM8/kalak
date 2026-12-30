@@ -2855,8 +2855,9 @@ impl Kalak {
         }
         if self.store.ensure_group(&name) {
             self.toast(format!("group “{name}” created"));
-            if let Some(detail) = &self.detail {
-                let key = self.store.upsert(detail, &self.current_source_name());
+            if let Some(detail) = self.detail.clone() {
+                let key = self.store.upsert(&detail, &self.current_source_name());
+                self.ensure_favorite(&detail);
                 self.store.toggle_group(&key, &name);
             }
         }
@@ -2873,7 +2874,25 @@ impl Kalak {
     }
 
     pub fn toggle_entry_group(&mut self, key: &str, group: &str) {
-        self.store.toggle_group(key, group);
+        let was_member = self
+            .store
+            .library
+            .get(key)
+            .map(|e| e.groups.iter().any(|g| g == group))
+            .unwrap_or(false);
+        let was_favorite = self.favorite_key(key);
+        let thumb = self
+            .store
+            .library
+            .get(key)
+            .map(|e| e.thumb_url.clone())
+            .unwrap_or_default();
+        if self.store.toggle_group(key, group) && !was_member {
+            if !was_favorite {
+                self.ensure_cover_cached(&thumb);
+            }
+            self.toast(format!("added to {group} · saved to favorites"));
+        }
     }
 
     pub fn toggle_detail_group(&mut self, group: &str, on: bool) {
@@ -2882,13 +2901,23 @@ impl Kalak {
         };
         let source_name = self.current_source_name();
         let key = self.store.upsert(&detail, &source_name);
-        if let Some(entry) = self.store.library.get_mut(&key) {
-            entry.groups.retain(|g| g != group);
-            if on {
-                entry.groups.push(group.to_string());
+        let was_favorite = self.favorite_key(&key);
+        if self.store.set_group_membership(&key, group, on) && on {
+            if !was_favorite {
+                self.ensure_cover_cached(&detail.thumbnail_url);
             }
+            let has_snapshot = self
+                .store
+                .library
+                .get(&key)
+                .map(|e| !e.remote.is_empty())
+                .unwrap_or(false);
+            if !has_snapshot && !self.chapters.is_empty() {
+                let chapters = self.chapters.clone();
+                self.store.record_remote(&key, &chapters);
+            }
+            self.toast(format!("added to {group} · saved to favorites"));
         }
-        self.store.save_library();
     }
 
     pub fn library_keys(&self) -> Vec<String> {

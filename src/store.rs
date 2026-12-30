@@ -659,16 +659,35 @@ impl Store {
         }
     }
 
-    /// Add/remove one manga from one group.
-    pub fn toggle_group(&mut self, key: &str, group: &str) {
-        if let Some(entry) = self.library.get_mut(key) {
-            if let Some(pos) = entry.groups.iter().position(|g| g == group) {
-                entry.groups.remove(pos);
-            } else {
-                entry.groups.push(group.to_string());
-            }
-            self.save_library();
+    /// Add or remove one manga from one group. Putting a manga into a group
+    /// also makes it a favourite, so it stays visible in the Offline library
+    /// even when it has no downloaded chapters yet. Returns whether membership
+    /// actually changed.
+    pub fn set_group_membership(&mut self, key: &str, group: &str, member: bool) -> bool {
+        let Some(entry) = self.library.get_mut(key) else {
+            return false;
+        };
+        let had = entry.groups.iter().any(|g| g == group);
+        if member && !had {
+            entry.groups.push(group.to_string());
+            entry.favorite = true;
+        } else if !member && had {
+            entry.groups.retain(|g| g != group);
+        } else {
+            return false;
         }
+        self.save_library();
+        true
+    }
+
+    /// Flip one manga's membership in a group.
+    pub fn toggle_group(&mut self, key: &str, group: &str) -> bool {
+        let member = self
+            .library
+            .get(key)
+            .map(|e| e.groups.iter().any(|g| g == group))
+            .unwrap_or(false);
+        self.set_group_membership(key, group, !member)
     }
 
     /// Replace the saved chapter snapshot for a manga already in the library.
@@ -1596,6 +1615,33 @@ mod tests {
         assert_eq!(huge.resume_page(10), 9);
         assert!(p(4, 9).resume_page(usize::MAX) <= usize::MAX - 1);
         assert_eq!(p(10, 10).resume_page(usize::MAX), usize::MAX - 1);
+    }
+
+    #[test]
+    fn grouping_a_manga_favorites_it_automatically() {
+        let dir = temp_tree("group-favorite");
+        let mut store = progress_store(&dir);
+        let entry = LibraryEntry {
+            key: "1/42".to_string(),
+            title: "Grouped but not downloaded".to_string(),
+            ..Default::default()
+        };
+        store.library.insert(entry.key.clone(), entry);
+        assert!(!store.library["1/42"].favorite);
+
+        assert!(store.toggle_group("1/42", "Weekend"));
+        assert!(store.library["1/42"].favorite, "grouping must favorite the manga");
+        assert_eq!(store.library["1/42"].groups, vec!["Weekend".to_string()]);
+
+        // Repeating a membership change is a no-op and removing a manga from
+        // a group does not undo the favourite flag.
+        assert!(!store.set_group_membership("1/42", "Weekend", true));
+        assert!(store.set_group_membership("1/42", "Weekend", false));
+        assert!(store.library["1/42"].groups.is_empty());
+        assert!(store.library["1/42"].favorite);
+        assert!(!store.set_group_membership("missing", "Weekend", true));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
