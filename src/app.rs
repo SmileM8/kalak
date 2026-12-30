@@ -1410,6 +1410,42 @@ impl Kalak {
         }
     }
 
+    /// Context-menu action: gray out every chapter that comes before the
+    /// selected one in reading order. The selected chapter stays unread.
+    /// `entries` pairs each chapter id with its chapter number.
+    pub fn mark_previous_read(
+        &mut self,
+        manga_key: &str,
+        target_id: i64,
+        entries: &[(i64, f32)],
+    ) -> usize {
+        let Some(previous) = previous_chapter_ids(entries, target_id) else {
+            return 0;
+        };
+        if previous.is_empty() {
+            self.toast("no earlier chapters to mark");
+            return 0;
+        }
+        let keys: Vec<String> = previous
+            .iter()
+            .map(|id| store::chapter_progress_key(manga_key, &id.to_string()))
+            .collect();
+        let count = keys.len();
+        self.store.mark_chapters_read(&keys);
+        self.toast(format!("marked {count} previous chapters as read"));
+        count
+    }
+
+    /// Clear only the manual gray-out marks for one manga. Saved reading
+    /// positions (and chapters actually opened) stay untouched.
+    pub fn reset_read_marks(&mut self, manga_key: &str) -> usize {
+        let removed = self.store.clear_manual_read_marks(manga_key);
+        if removed > 0 {
+            self.toast(format!("reset {removed} grayed chapters"));
+        }
+        removed
+    }
+
     // --------------------------------------------------------------- reading
 
     /// Online read: fetch page URLs, then build the viewer.
@@ -2691,6 +2727,7 @@ impl Kalak {
             self.offline_open = None;
         }
         self.store.clear_manga_progress(key);
+        self.store.clear_manual_read_marks(key);
         self.store.save_library();
         self.toast(format!("deleted '{}' from offline", entry.title));
     }
@@ -4300,6 +4337,19 @@ fn sort_chapter_refs(list: &mut [ChapterRef]) {
     });
 }
 
+/// Ids of every chapter before `target_id` in ascending chapter-number order,
+/// regardless of whether the list is displayed newest-first or reversed.
+/// Returns `None` when the target is not in the list.
+fn previous_chapter_ids(entries: &[(i64, f32)], target_id: i64) -> Option<Vec<i64>> {
+    let mut ordered: Vec<(i64, f32)> = entries.to_vec();
+    ordered.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let pos = ordered.iter().position(|(id, _)| *id == target_id)?;
+    Some(ordered[..pos].iter().map(|(id, _)| *id).collect())
+}
+
 fn chapter_ref_from_chapter(c: &Chapter) -> ChapterRef {
     ChapterRef {
         id: c.id,
@@ -4588,5 +4638,25 @@ mod tests {
         assert!(chapter_in_range(10.0, 1.0, 10.0));
         assert!(!chapter_in_range(10.1, 1.0, 10.0));
         assert!(!chapter_in_range(f32::NAN, 1.0, 10.0));
+    }
+
+    #[test]
+    fn marking_previous_chapters_uses_chapter_numbers_not_row_order() {
+        // Source order (newest first) with a decimal and a gap.
+        let entries = vec![(50, 50.0), (45, 4.5), (10, 10.0), (1, 1.0), (2, 2.0)];
+        assert_eq!(
+            previous_chapter_ids(&entries, 10),
+            Some(vec![1, 2, 45])
+        );
+        // Reversing the display order gives the same previous chapters.
+        let mut reversed = entries.clone();
+        reversed.reverse();
+        assert_eq!(
+            previous_chapter_ids(&reversed, 10),
+            Some(vec![1, 2, 45])
+        );
+        assert_eq!(previous_chapter_ids(&entries, 1), Some(vec![]));
+        assert_eq!(previous_chapter_ids(&entries, 50), Some(vec![1, 2, 45, 10]));
+        assert_eq!(previous_chapter_ids(&entries, 999), None);
     }
 }

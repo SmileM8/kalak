@@ -56,6 +56,12 @@ pub fn history_path() -> PathBuf {
 pub fn progress_path() -> PathBuf {
     root().join("state").join("progress.json")
 }
+/// Manually grayed chapters, keyed exactly like [`progress_path`] entries but
+/// independent from real reading positions. Clearing marks never erases where
+/// the reader left off.
+pub fn read_marks_path() -> PathBuf {
+    root().join("state").join("read_marks.json")
+}
 pub fn screenshots_dir() -> PathBuf {
     root().join("screenshots")
 }
@@ -364,10 +370,15 @@ pub struct Store {
     /// Per-chapter reading positions keyed by [`progress_key`]. Persisted in
     /// `state/progress.json`; independent of `history`.
     pub progress: BTreeMap<String, ReadingProgress>,
+    /// Chapters the user marked as read through the chapter context menu,
+    /// keyed by [`progress_key`]. Kept separate from `progress` so a mark has
+    /// no fake page count and resetting marks cannot destroy reading positions.
+    pub read_marks: BTreeMap<String, i64>,
     /// Where `progress` is persisted. `None` means the default
     /// [`progress_path`], resolved lazily so `KALAK_HOME` is honoured. Unit
     /// tests point this at a temporary file instead of the real app state.
     progress_file: Option<PathBuf>,
+    read_marks_file: Option<PathBuf>,
 }
 
 impl Store {
@@ -380,6 +391,7 @@ impl Store {
         // Tolerant by construction: a missing, corrupt or half-valid file
         // yields an empty/partial map and never blocks startup.
         let progress = load_progress_from(&progress_path());
+        let read_marks = load_read_marks_from(&read_marks_path());
         Self {
             cfg,
             library,
@@ -387,7 +399,9 @@ impl Store {
             themes,
             history,
             progress,
+            read_marks,
             progress_file: None,
+            read_marks_file: None,
         }
     }
 
@@ -443,6 +457,71 @@ impl Store {
 
     fn progress_file(&self) -> PathBuf {
         self.progress_file.clone().unwrap_or_else(progress_path)
+    }
+
+    fn read_marks_file(&self) -> PathBuf {
+        self.read_marks_file.clone().unwrap_or_else(read_marks_path)
+    }
+
+    pub fn save_read_marks(&self) {
+        let _ = write_json(&self.read_marks_file(), &self.read_marks);
+    }
+
+    /// Whether this chapter was manually grayed with "Mark previous chapters
+    /// as read". Actual reading progress is stored separately.
+    pub fn is_chapter_marked_read(&self, key: &str) -> bool {
+        self.read_marks.contains_key(key.trim())
+    }
+
+    /// Add manual read marks for `keys` and persist once when anything is new.
+    /// Returns how many keys were newly added.
+    pub fn mark_chapters_read(&mut self, keys: &[String]) -> usize {
+        let now = now_secs();
+        let mut added = 0usize;
+        for key in keys {
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if !self.read_marks.contains_key(key) {
+                self.read_marks.insert(key.to_string(), now);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.save_read_marks();
+        }
+        added
+    }
+
+    /// Number of manual read marks belonging to one manga (`key|chapter:…`).
+    pub fn manual_read_count(&self, manga_key: &str) -> usize {
+        let manga_key = manga_key.trim();
+        if manga_key.is_empty() {
+            return 0;
+        }
+        let prefix = format!("{manga_key}|chapter:");
+        self.read_marks
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .count()
+    }
+
+    /// Remove every manual read mark for one manga. Real reading positions and
+    /// history are left untouched. Returns the number of marks removed.
+    pub fn clear_manual_read_marks(&mut self, manga_key: &str) -> usize {
+        let manga_key = manga_key.trim();
+        if manga_key.is_empty() {
+            return 0;
+        }
+        let prefix = format!("{manga_key}|chapter:");
+        let before = self.read_marks.len();
+        self.read_marks.retain(|k, _| !k.starts_with(&prefix));
+        let removed = before - self.read_marks.len();
+        if removed > 0 {
+            self.save_read_marks();
+        }
+        removed
     }
 
     /// The saved reading position for `key`, if any and not cleared.
@@ -795,6 +874,27 @@ fn load_progress_from(path: &Path) -> BTreeMap<String, ReadingProgress> {
         return BTreeMap::new();
     };
     progress_from_json(&value)
+}
+
+/// Read `state/read_marks.json` tolerantly. Blank keys and non-numeric rows
+/// are skipped so one damaged entry cannot discard the rest of the marks.
+fn load_read_marks_from(path: &Path) -> BTreeMap<String, i64> {
+    let Some(serde_json::Value::Object(rows)) =
+        read_json::<serde_json::Value>(path)
+    else {
+        return BTreeMap::new();
+    };
+    let mut marks = BTreeMap::new();
+    for (raw_key, raw_time) in rows {
+        let key = raw_key.trim();
+        let Some(time) = raw_time.as_i64() else {
+            continue;
+        };
+        if !key.is_empty() {
+            marks.insert(key.to_string(), time.max(0));
+        }
+    }
+    marks
 }
 
 /// Decode whatever was on disk into a clean, bounded progress map.
@@ -1218,7 +1318,9 @@ mod tests {
             themes: Default::default(),
             history: Vec::new(),
             progress: load_progress_from(&path),
+            read_marks: load_read_marks_from(&dir.join("state").join("read_marks.json")),
             progress_file: Some(path),
+            read_marks_file: Some(dir.join("state").join("read_marks.json")),
         }
     }
 
@@ -1285,6 +1387,57 @@ mod tests {
         assert!(reopened.reading_progress(&key).is_some());
         assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_read_marks_persist_separately_and_reset_per_manga() {
+        let dir = temp_tree("read-marks");
+        let manga = "1/42";
+        let first = chapter_progress_key(manga, &1i64.to_string());
+        let second = chapter_progress_key(manga, &2i64.to_string());
+        let other = chapter_progress_key("1/420", &2i64.to_string());
+        {
+            let mut store = progress_store(&dir);
+            store.save_reading_progress(second.clone(), 3, 20);
+            assert_eq!(store.mark_chapters_read(&[first.clone(), first.clone()]), 1);
+            assert_eq!(store.mark_chapters_read(&[second.clone(), other.clone()]), 2);
+            assert_eq!(store.manual_read_count(manga), 2);
+            assert_eq!(store.manual_read_count("1/420"), 1);
+            assert!(store.is_chapter_marked_read(&first));
+            assert!(store.is_chapter_marked_read(&second));
+            assert!(!store.is_chapter_marked_read("   "));
+            let marks_file = dir.join("state").join("read_marks.json");
+            assert!(marks_file.is_file());
+            // A mark never invents a page position or overwrites real progress.
+            assert!(store.reading_progress(&first).is_none());
+            assert_eq!(store.reading_progress(&second).unwrap().page, 3);
+        }
+        let mut reopened = progress_store(&dir);
+        assert_eq!(reopened.manual_read_count(manga), 2);
+        assert!(reopened.is_chapter_marked_read(&other));
+        // Reset affects only this manga's manual marks. Another manga's mark
+        // and this manga's actual reading position both survive.
+        assert_eq!(reopened.clear_manual_read_marks(manga), 2);
+        assert_eq!(reopened.clear_manual_read_marks(manga), 0);
+        assert!(!reopened.is_chapter_marked_read(&first));
+        assert!(!reopened.is_chapter_marked_read(&second));
+        assert!(reopened.is_chapter_marked_read(&other));
+        assert_eq!(reopened.reading_progress(&second).unwrap().page, 3);
+        let after_reset = progress_store(&dir);
+        assert_eq!(after_reset.manual_read_count(manga), 0);
+        assert!(after_reset.is_chapter_marked_read(&other));
+        drop(after_reset);
+
+        // A damaged marks file loads as empty and can be repaired by saving.
+        write(&dir.join("state").join("read_marks.json"), b"{bad json");
+        assert!(load_read_marks_from(&dir.join("state").join("read_marks.json")).is_empty());
+        let mut repaired = progress_store(&dir);
+        assert_eq!(repaired.mark_chapters_read(&[first]), 1);
+        assert!(progress_store(&dir).is_chapter_marked_read(
+            &chapter_progress_key(manga, &1i64.to_string())
+        ));
+        drop(repaired);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

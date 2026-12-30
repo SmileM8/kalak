@@ -1342,12 +1342,19 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
             }
         }
     }
+    for key in app.store.read_marks.keys() {
+        if key.starts_with(&progress_prefix) && !app.store.progress.contains_key(key) {
+            read_saved += 1;
+        }
+    }
+    let manual_marks = app.store.manual_read_count(&manga_key);
 
     // Chapters toolbar: count, read count, loading state and the overview
     // toggle stay reachable at every height.
     let mut toggle_overview = false;
     let mut refresh_clicked = false;
     let mut toggle_order = false;
+    let mut reset_marks = false;
     let reversed = app.store.cfg.chapters_reversed;
     let overview_shown = plan.overview.is_some();
     let total_chapters = app.chapters.len();
@@ -1376,6 +1383,16 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if manual_marks > 0
+                    && ui
+                        .small_button("Reset grayed chapters")
+                        .on_hover_text(
+                            "Clear chapters grayed with the context menu; saved reading positions stay",
+                        )
+                        .clicked()
+                {
+                    reset_marks = true;
+                }
                 let order_label = if reversed {
                     "Reset order"
                 } else {
@@ -1415,6 +1432,9 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
     if toggle_order {
         app.set_chapters_reversed(!reversed);
+    }
+    if reset_marks {
+        app.reset_read_marks(&manga_key);
     }
 
     let list_w = ui.available_width();
@@ -1481,6 +1501,7 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
                                 chapter: ch,
                                 downloaded: store.is_downloaded(&manga_key, ch.id),
                                 progress,
+                                marked_read: store.is_chapter_marked_read(&progress_key),
                                 is_latest: progress.is_some()
                                     && latest == Some(progress_key.as_str()),
                             };
@@ -1502,6 +1523,14 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
         match action {
             ChapterAction::Read(ch) => app.read_chapter(&manga, &ch),
             ChapterAction::Download(ch) => app.download_chapter(&manga, &ch),
+            ChapterAction::MarkPreviousRead(ch) => {
+                let entries: Vec<(i64, f32)> = app
+                    .chapters
+                    .iter()
+                    .map(|c| (c.id, c.chapter_number))
+                    .collect();
+                app.mark_previous_read(&manga_key, ch.id, &entries);
+            }
             ChapterAction::DeleteDownload { chapter_id, name } => {
                 app.ask_delete_download(manga_key.clone(), chapter_id, name)
             }
@@ -1838,6 +1867,7 @@ fn chapter_row_metrics(width: f32) -> ChapterRowMetrics {
 enum ChapterAction {
     Read(Chapter),
     Download(Chapter),
+    MarkPreviousRead(Chapter),
     DeleteDownload { chapter_id: i64, name: String },
 }
 
@@ -1846,6 +1876,9 @@ struct ChapterRowView<'a> {
     chapter: &'a Chapter,
     downloaded: bool,
     progress: Option<crate::store::ReadingProgress>,
+    /// Manually grayed via the row's right-click menu, without a fake page
+    /// position. Real `progress` still drives the last-page pill.
+    marked_read: bool,
     is_latest: bool,
 }
 
@@ -2117,6 +2150,30 @@ fn row_meta_color(downloaded: bool, read: bool) -> Color32 {
     }
 }
 
+/// Shared right-click menu for online chapter rows and their buttons.
+fn chapter_context_menu(
+    response: &egui::Response,
+    ch: &Chapter,
+    action: &mut Option<ChapterAction>,
+) {
+    response.context_menu(|ui| {
+        ui.label(
+            RichText::new(format!("Chapter {}", ch.label()))
+                .size(11.5)
+                .color(accent()),
+        );
+        ui.separator();
+        if ui
+            .button("Mark previous chapters as read")
+            .on_hover_text("Gray out every chapter before this one")
+            .clicked()
+        {
+            *action = Some(ChapterAction::MarkPreviousRead(ch.clone()));
+            ui.close_menu();
+        }
+    });
+}
+
 /// Emit the action widgets for one row in right-to-left order (so they hug
 /// the right edge) and report the leftmost x they consumed, which bounds the
 /// title that is painted separately on the left.
@@ -2144,14 +2201,17 @@ fn chapter_action_widgets(
             },
         );
         *track_left = (*track_left).min(menu.response.rect.left());
+        chapter_context_menu(&menu.response, ch, action);
     }
     let dl = ui.add(row_button_widget("Download", false, read));
     *track_left = (*track_left).min(dl.rect.left());
+    chapter_context_menu(&dl, ch, action);
     if dl.clicked() {
         *action = Some(ChapterAction::Download(ch.clone()));
     }
     let rd = ui.add(row_button_widget("Read", !read, read));
     *track_left = (*track_left).min(rd.rect.left());
+    chapter_context_menu(&rd, ch, action);
     if rd.clicked() {
         *action = Some(ChapterAction::Read(ch.clone()));
     }
@@ -2174,15 +2234,19 @@ fn chapter_row(ui: &mut egui::Ui, view: &ChapterRowView<'_>) -> Option<ChapterAc
     let width = ui.available_width().max(1.0);
     let metrics = chapter_row_metrics(width);
     let ch = view.chapter;
-    let read = view.progress.is_some() || ch.is_read;
+    let read = view.progress.is_some() || view.marked_read || ch.is_read;
     let mut action: Option<ChapterAction> = None;
 
     // Allocate the card itself on the ScrollArea's row Ui: this picks up the
     // 4px item spacing between cards, matching `show_rows`' predicted pitch.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, metrics.height), Sense::hover());
-    let hovered = ui
-        .interact(rect, ui.id().with(("chapter-surface", ch.id)), Sense::hover())
-        .hovered();
+    let surface = ui.interact(
+        rect,
+        ui.id().with(("chapter-surface", ch.id)),
+        Sense::click(),
+    );
+    let hovered = surface.hovered();
+    chapter_context_menu(&surface, ch, &mut action);
     let painter = ui.painter().clone();
 
     paint_row_surface(&painter, rect, read, hovered, view.is_latest, metrics.height, 7);
@@ -2302,10 +2366,12 @@ fn chapter_row(ui: &mut egui::Ui, view: &ChapterRowView<'_>) -> Option<ChapterAc
                 child.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
                 child.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
                 let dl = child.add(row_button_widget("Download", false, read));
+                chapter_context_menu(&dl, ch, &mut action);
                 if dl.clicked() {
                     action = Some(ChapterAction::Download(ch.clone()));
                 }
                 let rd = child.add(row_button_widget("Read", !read, read));
+                chapter_context_menu(&rd, ch, &mut action);
                 if rd.clicked() {
                     action = Some(ChapterAction::Read(ch.clone()));
                 }
@@ -2323,7 +2389,7 @@ fn chapter_row(ui: &mut egui::Ui, view: &ChapterRowView<'_>) -> Option<ChapterAc
             child.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
             child.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
             if view.downloaded {
-                let _ = egui::menu::menu_custom_button(
+                let more = egui::menu::menu_custom_button(
                     &mut child,
                     row_button_widget("More", false, read),
                     |ui| {
@@ -2336,6 +2402,7 @@ fn chapter_row(ui: &mut egui::Ui, view: &ChapterRowView<'_>) -> Option<ChapterAc
                         }
                     },
                 );
+                chapter_context_menu(&more.response, ch, &mut action);
             }
             if let Some(meta) = row_meta_text(ch.page_count, view.downloaded) {
                 let _ = child.label(
@@ -4408,6 +4475,7 @@ enum OfflineAction {
     DeleteLocal { chapter_id: i64, name: String },
     DownloadRemote(crate::store::RemoteChapter),
     ReadRemote(crate::store::RemoteChapter),
+    MarkPreviousRead(i64),
 }
 
 struct OfflineRowView<'a> {
@@ -4415,6 +4483,7 @@ struct OfflineRowView<'a> {
     folder_import: bool,
     can_read_remote: bool,
     progress: Option<crate::store::ReadingProgress>,
+    marked_read: bool,
     is_latest: bool,
     /// First page of a downloaded .cbz, when available.
     thumb: Option<&'a egui::TextureHandle>,
@@ -4505,6 +4574,29 @@ fn offline_rows(entry: &LibraryEntry) -> Vec<OfflineRow> {
     rows
 }
 
+fn offline_context_menu(
+    response: &egui::Response,
+    row: &OfflineRow,
+    action: &mut Option<OfflineAction>,
+) {
+    response.context_menu(|ui| {
+        ui.label(
+            RichText::new(truncate(&row.name, 46))
+                .size(11.5)
+                .color(accent()),
+        );
+        ui.separator();
+        if ui
+            .button("Mark previous chapters as read")
+            .on_hover_text("Gray out every chapter before this one")
+            .clicked()
+        {
+            *action = Some(OfflineAction::MarkPreviousRead(row.id));
+            ui.close_menu();
+        }
+    });
+}
+
 fn offline_action_widgets(
     ui: &mut egui::Ui,
     view: &OfflineRowView<'_>,
@@ -4530,9 +4622,11 @@ fn offline_action_widgets(
                 },
             );
             *track_left = (*track_left).min(menu.response.rect.left());
+            offline_context_menu(&menu.response, row, action);
         }
         let rd = ui.add(row_button_widget("Read", !read, read));
         *track_left = (*track_left).min(rd.rect.left());
+        offline_context_menu(&rd, row, action);
         if rd.clicked() {
             *action = Some(OfflineAction::ReadLocal(local.clone()));
         }
@@ -4547,12 +4641,14 @@ fn offline_action_widgets(
     } else {
         let dl = ui.add(row_button_widget("Download", false, read));
         *track_left = (*track_left).min(dl.rect.left());
+        offline_context_menu(&dl, row, action);
         if dl.clicked() {
             *action = Some(OfflineAction::DownloadRemote(row.remote()));
         }
         if view.can_read_remote {
             let rd = ui.add(row_button_widget("Read", !read, read));
             *track_left = (*track_left).min(rd.rect.left());
+            offline_context_menu(&rd, row, action);
             if rd.clicked() {
                 *action = Some(OfflineAction::ReadRemote(row.remote()));
             }
@@ -4575,17 +4671,17 @@ fn offline_chapter_row(ui: &mut egui::Ui, view: &OfflineRowView<'_>) -> Option<O
     let width = ui.available_width().max(1.0);
     let (layout, height) = offline_row_metrics(width);
     let row = view.row;
-    let read = view.progress.is_some();
+    let read = view.progress.is_some() || view.marked_read;
     let mut action: Option<OfflineAction> = None;
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let hovered = ui
-        .interact(
-            rect,
-            ui.id().with(("offline-chapter-surface", row.id)),
-            Sense::hover(),
-        )
-        .hovered();
+    let surface = ui.interact(
+        rect,
+        ui.id().with(("offline-chapter-surface", row.id)),
+        Sense::click(),
+    );
+    let hovered = surface.hovered();
+    offline_context_menu(&surface, row, &mut action);
     let painter = ui.painter().clone();
     paint_row_surface(&painter, rect, read, hovered, view.is_latest, height, 7);
 
@@ -5034,9 +5130,16 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
             }
         }
     }
+    for k in app.store.read_marks.keys() {
+        if k.starts_with(&progress_prefix) && !app.store.progress.contains_key(k) {
+            read_saved += 1;
+        }
+    }
+    let manual_marks = app.store.manual_read_count(&key);
 
     let mut toggle_overview = false;
     let mut toggle_order = false;
+    let mut reset_marks = false;
     let reversed = app.store.cfg.chapters_reversed;
     let overview_shown = plan.overview.is_some();
     let offline_loading = app.offline_loading;
@@ -5064,6 +5167,16 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
                 ui.label(muted("no chapters saved yet"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if manual_marks > 0
+                    && ui
+                        .small_button("Reset grayed chapters")
+                        .on_hover_text(
+                            "Clear chapters grayed with the context menu; saved reading positions stay",
+                        )
+                        .clicked()
+                {
+                    reset_marks = true;
+                }
                 let order_label = if reversed {
                     "Reset order"
                 } else {
@@ -5097,6 +5210,9 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
     if toggle_order {
         app.set_chapters_reversed(!reversed);
+    }
+    if reset_marks {
+        app.reset_read_marks(&key);
     }
 
     let list_w = ui.available_width();
@@ -5180,11 +5296,27 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
                                         index: 0,
                                     })
                                 });
+                            let marked_read = app
+                                .store
+                                .is_chapter_marked_read(&crate::store::chapter_progress_key(
+                                    &key,
+                                    &row.id.to_string(),
+                                ))
+                                || row.local.as_ref().is_some_and(|local| {
+                                    local.id != row.id
+                                        && app.store.is_chapter_marked_read(
+                                            &crate::store::chapter_progress_key(
+                                                &key,
+                                                &local.id.to_string(),
+                                            ),
+                                        )
+                                });
                             let view = OfflineRowView {
                                 row,
                                 folder_import: entry.folder_import,
                                 can_read_remote: !entry.imported && !row.url.is_empty(),
                                 progress,
+                                marked_read,
                                 is_latest: progress.is_some()
                                     && latest == Some(progress_key.as_str()),
                                 thumb: thumb.as_ref(),
@@ -5209,6 +5341,11 @@ fn offline_detail(app: &mut Kalak, ui: &mut egui::Ui) {
             }
             OfflineAction::DownloadRemote(remote) => app.download_remote_chapter(&entry, &remote),
             OfflineAction::ReadRemote(remote) => app.read_remote_from_entry(&entry, &remote),
+            OfflineAction::MarkPreviousRead(target_id) => {
+                let entries: Vec<(i64, f32)> =
+                    rows.iter().map(|r| (r.id, r.number)).collect();
+                app.mark_previous_read(&key, target_id, &entries);
+            }
         }
     }
 }
@@ -5501,25 +5638,35 @@ mod detail_layout_tests {
             chapter: &ch,
             downloaded: false,
             progress: None,
+            marked_read: false,
             is_latest: false,
         };
         let partial = ChapterRowView {
             chapter: &ch,
             downloaded: true,
             progress: Some(sample_progress(11, 21)),
+            marked_read: false,
             is_latest: true,
         };
         let completed = ChapterRowView {
             chapter: &ch,
             downloaded: false,
             progress: Some(sample_progress(20, 21)),
+            marked_read: false,
+            is_latest: false,
+        };
+        let marked = ChapterRowView {
+            chapter: &ch,
+            downloaded: false,
+            progress: None,
+            marked_read: true,
             is_latest: false,
         };
         // Also covers the old 28px pitch bug: narrow rows are taller (56/80)
         // and must report exactly the height `show_rows` is given.
         for width in [1200.0, 792.0, 640.0, 559.0, 420.0, 300.0, 190.0, 160.0] {
             let expected = chapter_row_metrics(width).height;
-            for view in [&unread, &partial, &completed] {
+            for view in [&unread, &partial, &completed, &marked] {
                 let rect = run_ui(|ui| {
                     let resp = ui.scope(|ui| {
                         ui.set_width(width);
@@ -5564,6 +5711,7 @@ mod detail_layout_tests {
             folder_import: false,
             can_read_remote: false,
             progress: None,
+            marked_read: false,
             is_latest: false,
             thumb: None,
         };
@@ -5572,12 +5720,22 @@ mod detail_layout_tests {
             folder_import: false,
             can_read_remote: false,
             progress: Some(sample_progress(20, 21)),
+            marked_read: false,
             is_latest: true,
+            thumb: None,
+        };
+        let marked = OfflineRowView {
+            row: &row,
+            folder_import: false,
+            can_read_remote: false,
+            progress: None,
+            marked_read: true,
+            is_latest: false,
             thumb: None,
         };
         for width in [1200.0, 792.0, 640.0, 480.0, 300.0, 190.0, 160.0] {
             let expected = offline_row_metrics(width).1;
-            for view in [&unread, &read] {
+            for view in [&unread, &read, &marked] {
                 let rect = run_ui(|ui| {
                     let resp = ui.scope(|ui| {
                         ui.set_width(width);
