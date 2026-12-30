@@ -94,8 +94,10 @@ pub struct Config {
     pub max_downloads: usize,
     /// Store downloaded chapters as .cbz (true) or loose images (false).
     pub download_as_cbz: bool,
-    /// Show NSFW-rated sources in the source list.
-    pub show_nsfw: bool,
+    /// Reveal NSFW-rated sources. Off by default; the old `show_nsfw` key is
+    /// intentionally ignored so upgrading keeps adult sources hidden until the
+    /// user turns them on from the Sources view.
+    pub nsfw_sources: bool,
     /// Built-in source names explicitly turned off in the Sources tab. Empty
     /// means every source is on, so existing configs and newly added sources
     /// are visible in Browse by default.
@@ -133,7 +135,7 @@ impl Default for Config {
             auto_start_server: true,
             max_downloads: 3,
             download_as_cbz: true,
-            show_nsfw: true,
+            nsfw_sources: false,
             disabled_sources: Vec::new(),
             groups: Vec::new(),
             engine: "native".to_string(),
@@ -1633,14 +1635,18 @@ mod tests {
         // source stays on after upgrading, and newly added sources default on.
         let old: Config = serde_json::from_str(r#"{"show_nsfw":true}"#).unwrap();
         assert!(old.disabled_sources.is_empty());
+        assert!(!old.nsfw_sources, "adult sources stay hidden after upgrading");
+        assert!(!Config::default().nsfw_sources);
 
         let cfg = Config {
             disabled_sources: vec!["MangaDex".to_string(), "Webtoons".to_string()],
+            nsfw_sources: true,
             ..Config::default()
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let again: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(again.disabled_sources, cfg.disabled_sources);
+        assert!(again.nsfw_sources);
     }
 
     #[test]

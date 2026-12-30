@@ -893,7 +893,7 @@ impl Kalak {
     /// Built-in sources available to Browse: active, allowed by the NSFW
     /// setting, and turned on in the Sources tab.
     pub fn native_sources(&self) -> Vec<&'static NativeSource> {
-        native::sources_for(self.store.cfg.show_nsfw)
+        native::sources_for(self.store.cfg.nsfw_sources)
             .into_iter()
             .filter(|s| self.source_enabled(s.name))
             .collect()
@@ -908,7 +908,7 @@ impl Kalak {
     /// sources turned off. The Sources tab uses this so an off source can
     /// always be turned back on.
     pub fn managed_native_sources(&self) -> Vec<&'static NativeSource> {
-        let mut list = native::sources_for(self.store.cfg.show_nsfw);
+        let mut list = native::sources_for(self.store.cfg.nsfw_sources);
         if let Some(group) = self.active_source_group() {
             list.retain(|s| group.sources.iter().any(|n| n == s.name));
         }
@@ -952,6 +952,22 @@ impl Kalak {
             format!("{name} turned on — shown in Browse")
         } else {
             format!("{name} turned off — hidden from Browse")
+        });
+        self.sync_native_selection();
+    }
+
+    /// Reveal or hide adult sources. Hidden is the default for new and
+    /// upgrading installations; the choice is saved as soon as it changes.
+    pub fn set_nsfw_sources(&mut self, show: bool) {
+        if self.store.cfg.nsfw_sources == show {
+            return;
+        }
+        self.store.cfg.nsfw_sources = show;
+        self.store.save_config();
+        self.toast(if show {
+            "NSFW (18+) sources shown"
+        } else {
+            "NSFW (18+) sources hidden"
         });
         self.sync_native_selection();
     }

@@ -398,6 +398,14 @@ fn source_panel(app: &mut Kalak, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label(heading("Sources", 15.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut nsfw = app.store.cfg.nsfw_sources;
+                    if ui
+                        .toggle_value(&mut nsfw, "NSFW 18+")
+                        .on_hover_text("Adult sources are hidden by default. Click to show or hide them.")
+                        .changed()
+                    {
+                        app.set_nsfw_sources(nsfw);
+                    }
                     ui.label(muted(app.engine.label()));
                 });
             });
@@ -568,11 +576,13 @@ fn native_sources_view(app: &mut Kalak, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(heading("Built-in sources", 18.0));
         ui.add_space(6.0);
-        let mut nsfw = app.store.cfg.show_nsfw;
-        if ui.checkbox(&mut nsfw, "NSFW (18+)").changed() {
-            app.store.cfg.show_nsfw = nsfw;
-            app.store.save_config();
-            app.sync_native_selection();
+        let mut nsfw = app.store.cfg.nsfw_sources;
+        if ui
+            .toggle_value(&mut nsfw, "NSFW (18+)")
+            .on_hover_text("Off by default. Click to reveal adult sources in Browse and below.")
+            .changed()
+        {
+            app.set_nsfw_sources(nsfw);
         }
         let managed = app.managed_native_sources();
         let on = managed
@@ -2274,10 +2284,9 @@ fn extensions(app: &mut Kalak, ui: &mut egui::Ui) {
                 .desired_width(240.0),
         );
         ui.checkbox(&mut app.ext_only_installed, "installed only");
-        let mut nsfw = app.store.cfg.show_nsfw;
+        let mut nsfw = app.store.cfg.nsfw_sources;
         if ui.checkbox(&mut nsfw, "NSFW (18+)").changed() {
-            app.store.cfg.show_nsfw = nsfw;
-            app.store.save_config();
+            app.set_nsfw_sources(nsfw);
         }
         if ui.button("Sync catalogue").clicked() {
             app.sync_catalogue(true);
@@ -2350,7 +2359,7 @@ fn extensions(app: &mut Kalak, ui: &mut egui::Ui) {
 
     let q = app.ext_query.to_ascii_lowercase();
     let only_installed = app.ext_only_installed;
-    let show_nsfw = app.store.cfg.show_nsfw;
+    let show_nsfw = app.store.cfg.nsfw_sources;
     let query_pkg = q.clone();
 
     let list: Vec<crate::catalogue::StoreExtension> = app
@@ -3259,15 +3268,6 @@ fn settings(app: &mut Kalak, ui: &mut egui::Ui) {
                 .changed()
             {
                 app.set_max_downloads(maxd as usize);
-            }
-            let mut show_nsfw = app.store.cfg.show_nsfw;
-            if ui
-                .checkbox(&mut show_nsfw, "Show NSFW (18+) sources")
-                .changed()
-            {
-                app.store.cfg.show_nsfw = show_nsfw;
-                app.store.save_config();
-                app.sync_native_selection();
             }
             ui.label(muted(
                 "interrupted chapter downloads resume from the last complete page",
