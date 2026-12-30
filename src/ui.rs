@@ -1487,6 +1487,19 @@ fn detail(app: &mut Kalak, ui: &mut egui::Ui) {
     }
 }
 
+/// Fill hint for the range boxes: from the tenth-newest chapter through the
+/// newest. Fewer than ten chapters simply selects the whole range.
+fn latest_ten_range(numbers: &[f32]) -> Option<(f32, f32)> {
+    let mut finite = numbers.iter().copied().filter(|n| n.is_finite());
+    let first = finite.next()?;
+    let (mut min, mut max) = (first, first);
+    for number in finite {
+        min = min.min(number);
+        max = max.max(number);
+    }
+    Some(((max - 9.0).max(min), max))
+}
+
 /// Bounded overview: the outer scroll area never exceeds `plan.height`, so on
 /// short or narrow windows the metadata scrolls inside the overview instead of
 /// growing the page and pushing the chapter list off-screen.
@@ -1644,6 +1657,54 @@ fn overview_panel(
                                         );
                                     }
                                 });
+                            });
+
+                            // Range downloads belong to the series, not to a
+                            // saved library row. Keep them available here even
+                            // before the user favorites anything.
+                            ui.add_space(if compact { 2.0 } else { 4.0 });
+                            let numbers: Vec<f32> = app
+                                .chapters
+                                .iter()
+                                .map(|c| c.chapter_number)
+                                .collect();
+                            let can_range = !numbers.is_empty();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                ui.label(
+                                    RichText::new("Download range")
+                                        .size(if compact { 11.0 } else { 11.5 })
+                                        .color(text()),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.range_from)
+                                        .hint_text("from")
+                                        .desired_width(48.0),
+                                );
+                                ui.label(muted("–"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.range_to)
+                                        .hint_text("to")
+                                        .desired_width(48.0),
+                                );
+                                if ui
+                                    .add_enabled(can_range, egui::Button::new("Download range"))
+                                    .on_hover_text(
+                                        "Download these chapters; the series is saved to Offline automatically",
+                                    )
+                                    .clicked()
+                                {
+                                    app.download_range_browsing(manga);
+                                }
+                                if ui
+                                    .add_enabled(can_range, egui::Button::new("Latest 10"))
+                                    .clicked()
+                                {
+                                    if let Some((lo, hi)) = latest_ten_range(&numbers) {
+                                        app.range_from = format!("{lo}");
+                                        app.range_to = format!("{hi}");
+                                    }
+                                }
                             });
 
                             if !manga.genre.is_empty() {
@@ -4843,12 +4904,9 @@ fn offline_overview_panel(
                                     if ui.small_button("Latest 10").clicked() {
                                         let nums: Vec<f32> =
                                             entry.remote.iter().map(|c| c.number).collect();
-                                        if let (Some(min), Some(max)) = (
-                                            nums.iter().cloned().reduce(f32::min),
-                                            nums.iter().cloned().reduce(f32::max),
-                                        ) {
-                                            app.range_from = format!("{}", (max - 9.0).max(min));
-                                            app.range_to = format!("{max}");
+                                        if let Some((lo, hi)) = latest_ten_range(&nums) {
+                                            app.range_from = format!("{lo}");
+                                            app.range_to = format!("{hi}");
                                         }
                                     }
                                 });
@@ -5495,5 +5553,14 @@ mod detail_layout_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn latest_ten_range_uses_finite_chapter_numbers() {
+        let nums: Vec<f32> = (1..=25).map(|n| n as f32).collect();
+        assert_eq!(latest_ten_range(&nums), Some((16.0, 25.0)));
+        assert_eq!(latest_ten_range(&[3.0, 1.5, 2.0]), Some((1.5, 3.0)));
+        assert_eq!(latest_ten_range(&[f32::NAN, f32::INFINITY]), None);
+        assert_eq!(latest_ten_range(&[]), None);
     }
 }

@@ -2865,23 +2865,46 @@ impl Kalak {
         self.download_chapter(&manga, &chapter);
     }
 
+    /// Download chapters from the series currently open in Browse. The range
+    /// controls are shown before the manga is favorited; queueing the first
+    /// chapter keeps the series (with its chapter snapshot) as usual.
+    pub fn download_range_browsing(&mut self, manga: &Manga) {
+        let (lo, hi) = match parse_chapter_range(&self.range_from, &self.range_to) {
+            Ok(range) => range,
+            Err(message) => {
+                self.error(format!("range: {message}"));
+                return;
+            }
+        };
+        if self.chapters.is_empty() {
+            self.error("no chapters loaded yet — press Refresh chapters first");
+            return;
+        }
+        let picked: Vec<Chapter> = self
+            .chapters
+            .iter()
+            .filter(|c| chapter_in_range(c.chapter_number, lo, hi))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            self.error(format!("no chapters between {lo} and {hi}"));
+            return;
+        }
+        for chapter in &picked {
+            self.download_chapter(manga, chapter);
+        }
+        self.toast(format!("queued {} chapters ({lo}–{hi})", picked.len()));
+    }
+
     /// Download every saved chapter whose number falls inside the range boxes.
     pub fn download_range(&mut self, key: &str) {
-        let from: f32 = match self.range_from.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.error("range: enter a start chapter number");
+        let (lo, hi) = match parse_chapter_range(&self.range_from, &self.range_to) {
+            Ok(range) => range,
+            Err(message) => {
+                self.error(format!("range: {message}"));
                 return;
             }
         };
-        let to: f32 = match self.range_to.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.error("range: enter an end chapter number");
-                return;
-            }
-        };
-        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
         let Some(entry) = self.store.library.get(key).cloned() else {
             return;
         };
@@ -2892,7 +2915,7 @@ impl Kalak {
         let picked: Vec<store::RemoteChapter> = entry
             .remote
             .iter()
-            .filter(|c| c.number >= lo - 0.0001 && c.number <= hi + 0.0001)
+            .filter(|c| chapter_in_range(c.number, lo, hi))
             .cloned()
             .collect();
         if picked.is_empty() {
@@ -4435,6 +4458,29 @@ fn url_port(url: &str) -> Result<u16, ()> {
     port.parse::<u16>().map_err(|_| ())
 }
 
+/// Parse the two download-range boxes. Reversed bounds are accepted and
+/// normalised so "to 10 from 1" behaves the same as "1 to 10".
+fn parse_chapter_range(from: &str, to: &str) -> Result<(f32, f32), String> {
+    let from: f32 = from
+        .trim()
+        .parse()
+        .map_err(|_| "enter a start chapter number".to_string())?;
+    let to: f32 = to
+        .trim()
+        .parse()
+        .map_err(|_| "enter an end chapter number".to_string())?;
+    if !from.is_finite() || !to.is_finite() {
+        return Err("chapter numbers must be finite".to_string());
+    }
+    Ok(if from <= to { (from, to) } else { (to, from) })
+}
+
+/// Chapter numbers are usually one-decimal floats, so tolerate rounding noise
+/// at both ends of an inclusive range.
+fn chapter_in_range(number: f32, lo: f32, hi: f32) -> bool {
+    number.is_finite() && number >= lo - 0.0001 && number <= hi + 0.0001
+}
+
 /// Direction of a mouse-wheel step over the reader's Page # field.
 ///
 /// The user's convention is intentional and opposite to a document scroller:
@@ -4510,5 +4556,21 @@ mod tests {
         assert_eq!(wheel_page_action(-0.4), None);
         assert_eq!(wheel_page_action(f32::NAN), None);
         assert_eq!(wheel_page_action(f32::INFINITY), None);
+    }
+
+    #[test]
+    fn download_range_accepts_reversed_boxes_and_ignores_rounding_noise() {
+        assert_eq!(parse_chapter_range(" 1 ", "10"), Ok((1.0, 10.0)));
+        assert_eq!(parse_chapter_range("10", "1.0"), Ok((1.0, 10.0)));
+        assert_eq!(parse_chapter_range("-2.5", "4"), Ok((-2.5, 4.0)));
+        assert!(parse_chapter_range("", "10").is_err());
+        assert!(parse_chapter_range("1", "ten").is_err());
+        assert!(parse_chapter_range("NaN", "10").is_err());
+        assert!(parse_chapter_range("1", "inf").is_err());
+        assert!(chapter_in_range(1.0, 1.0, 10.0));
+        assert!(chapter_in_range(4.50001, 4.5, 10.0));
+        assert!(chapter_in_range(10.0, 1.0, 10.0));
+        assert!(!chapter_in_range(10.1, 1.0, 10.0));
+        assert!(!chapter_in_range(f32::NAN, 1.0, 10.0));
     }
 }
