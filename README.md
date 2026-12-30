@@ -14,7 +14,8 @@ and no extensions.
 - **Built-in sources** — HTML theme engines, JSON API clients and dedicated
   native adapters cover a broad set of manga sites. The popular-source update
   adds MANGA Plus by SHUEISHA, Webtoons.com, Asura Scans, Flame Comics,
-  MangaDot, MangaK and TCB Scans. Optional adult sources can be hidden.
+  MangaDot, MangaK and TCB Scans. Adult sources stay hidden until you turn on
+  the **NSFW 18+** button in the Browse source list or the Sources tab.
 - **Per-source On / Off controls** — every built-in source has its own switch
   in the **Sources** tab. Only sources that are On appear in Browse. Choices
   are saved immediately in `config.json`; turning a source Off does not remove
@@ -22,8 +23,19 @@ and no extensions.
 - **Polished reading experience** — animated loading screens with real download
   progress, decode status, retry cards, stable zoom, page scrubbing and a fast
   chapter jump rail.
-- **Offline library** — favourite series, download chapters (resumable,
-  validated and atomic), import CBZ/ZIP archives, or scan image folders in place.
+- **Offline library and groups** — favourite series, download chapters or a
+  chapter range straight from Browse, import CBZ/ZIP archives, or scan image
+  folders in place. Adding a manga to a group favorites it automatically, so
+  grouped titles are always visible in Offline.
+- **Download controls** — pause or stop each download from its own row, or use
+  **Pause all**, **Resume all** and **Stop all** in the Downloads tab. Paused
+  and stopped downloads keep their completed pages and continue from there when
+  resumed or retried. A paused request frees its slot for the next queued one.
+- **Chapter tracking** — read chapters are dimmed and show their saved page.
+  Right-click any chapter and choose **Mark previous chapters as read** to gray
+  out everything before it; **Reset grayed chapters** clears those manual marks
+  without touching real reading positions. **First chapter first** flips the
+  chapter list and returns to the top, and becomes **Reset order** while flipped.
 - **Persistent page cache** — pages read online are cached on disk and reused
   when reopening a chapter or downloading it later. A fully read chapter
   downloads from its cache without fetching the images again.
@@ -31,13 +43,13 @@ and no extensions.
   resumes there, with proportional remapping if a chapter's page count changes.
 - **Responsive chapter overview** — the overview, tags and description stay
   inside a bounded height budget so chapters remain visible and usable on any
-  window size or resolution. Read chapters are dimmed and show a last-page pill.
+  window size or resolution.
 - **Tag tools** — polished, consistently cased tag pills with live,
   case-insensitive multi-word tag search and filtering.
 - **Source groups** — create your own groups, assign built-in sources and filter
   the source list; stored independently from your library groups.
 - **Themes and customisation** — built-in dark theme, editable colour themes,
-  card sizes, list/grid views, proxy configuration and reader zoom settings.
+  card sizes, list/grid views and reader zoom settings.
 
 ## Reader controls
 
@@ -84,10 +96,11 @@ cargo test live_popular_sources_full_flow -- --ignored --nocapture
 
 Every built-in source is listed in the **Sources** tab with an **On / Off**
 switch. Turned-off sources are hidden from the Browse sidebar and its group
-counts, and are not selected when you open the app. A source that is On follows
-the NSFW setting and your source-group filter as usual. TCB Scans has no Latest
-feed, so that tab is disabled while it is selected; the other additions support
-Popular, Latest and Search.
+counts, and are not selected when you open the app. Adult sources start off for
+new and existing installations; press the **NSFW 18+** toggle in the Browse
+source list or Sources tab to show them. A source that is On also follows your
+source-group filter. TCB Scans has no Latest feed, so that tab is disabled while
+it is selected; the other additions support Popular, Latest and Search.
 
 Some bundled sources are intended for adults (18+). You are responsible for
 following the laws, age requirements and terms of service that apply where you
@@ -133,6 +146,7 @@ config.json                    settings, per-source On/Off choices and source gr
 state/library.json             favourites, downloads, groups and chapter snapshots
 state/history.json             last opened chapter per manga
 state/progress.json            per-chapter reading positions (max 500 entries)
+state/read_marks.json          chapters manually grayed from the context menu
 state/themes.json              saved colour themes
 state/cookies.json             optional browser-check cookies (never committed)
 cache/thumbs/                  cover thumbnails
@@ -155,10 +169,10 @@ system.
 | `src/reader.rs` | Loading overlays, progress spinner, page scrubber, chapter rail |
 | `src/tags.rs` | Tag casing, normalisation and live search |
 | `src/native/` | Built-in source registry, HTTP transport, HTML/theme engines, JSON APIs, bespoke popular-source adapters |
-| `src/store.rs` | Settings, library, history, themes, progress and source groups |
+| `src/store.rs` | Settings, library, history, themes, reading progress, manual read marks and source groups |
 | `src/images.rs` | GPU texture cache, decode bounds and loading status |
 | `src/page_cache.rs` | Persistent validated page cache |
-| `src/download.rs` | Resumable validated downloads and cache reuse |
+| `src/download.rs` | Resumable validated downloads, cache reuse and pause/cancel signals |
 | `src/cbz.rs` | ZIP/CBZ reader and writer |
 | `src/net.rs`, `src/challenge.rs` | Network helpers and optional interactive browser-check fallback |
 | `src/theme.rs`, `src/fonts.rs` | Themes and system CJK font fallback |
