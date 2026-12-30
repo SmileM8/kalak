@@ -97,7 +97,7 @@ fn selftest() -> i32 {
         }
     };
     rt.block_on(async {
-        let proxy = app::proxy_for("");
+        let proxy = app::proxy_for();
         println!("proxy: {}", if proxy.is_empty() { "(direct)" } else { &proxy });
         let http = native::NativeHttp::with_proxy(Some(&proxy));
         let filters: Vec<String> = std::env::args()
@@ -303,7 +303,7 @@ fn main() -> eframe::Result<()> {
             eprintln!("usage: kalak --challenge <url>");
             return Ok(());
         }
-        match challenge::authorize_blocking(&url, native::USER_AGENT, &app::proxy_for("")) {
+        match challenge::authorize_blocking(&url, native::USER_AGENT, &app::proxy_for()) {
             Ok(keep) => {
                 println!(
                     "browser check cleared; {}",

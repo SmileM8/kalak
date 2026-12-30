@@ -119,9 +119,6 @@ pub struct Config {
     /// Flip chapter lists so the first chapter is at the top. Off keeps each
     /// list in its normal order; the detail toolbar can reset it any time.
     pub chapters_reversed: bool,
-    /// SOCKS5/HTTP proxy for the built-in sources, e.g. socks5h://<proxy-host>:<port>.
-    /// Empty means "detect the Windows system proxy at startup".
-    pub proxy: String,
     /// Width of a browse grid card in pixels (persisted so the choice sticks).
     pub browse_card_size: f32,
     /// Width of an offline grid card in pixels.
@@ -151,7 +148,6 @@ impl Default for Config {
             reader_zoom: 1.0,
             reader_fit_width: false,
             chapters_reversed: false,
-            proxy: String::new(),
             browse_card_size: 144.0,
             offline_card_size: 176.0,
             offline_list_view: false,
@@ -384,7 +380,11 @@ pub struct Store {
 impl Store {
     pub fn load() -> Self {
         let cfg = read_json::<Config>(&config_path()).unwrap_or_default();
-        let library = read_json::<HashMap<String, LibraryEntry>>(&library_path()).unwrap_or_default();
+        let mut library =
+            read_json::<HashMap<String, LibraryEntry>>(&library_path()).unwrap_or_default();
+        // Older builds let a manga join a group without favoriting it, which
+        // hid it from Offline. Repair those existing rows once on load.
+        let repaired_grouped_favorites = favorite_grouped_entries(&mut library);
         let store_state = read_json::<StoreState>(&store_state_path()).unwrap_or_default();
         let themes = read_json::<crate::theme::ThemeFile>(&themes_path()).unwrap_or_default();
         let history = read_json::<Vec<HistoryEntry>>(&history_path()).unwrap_or_default();
@@ -392,7 +392,7 @@ impl Store {
         // yields an empty/partial map and never blocks startup.
         let progress = load_progress_from(&progress_path());
         let read_marks = load_read_marks_from(&read_marks_path());
-        Self {
+        let store = Self {
             cfg,
             library,
             store_state,
@@ -402,7 +402,11 @@ impl Store {
             read_marks,
             progress_file: None,
             read_marks_file: None,
+        };
+        if repaired_grouped_favorites {
+            store.save_library();
         }
+        store
     }
 
     pub fn save_config(&self) {
@@ -1229,6 +1233,19 @@ fn update_source_enabled(disabled: &mut Vec<String>, source: &str, enabled: bool
     }
 }
 
+/// Old library files could contain grouped manga that were never favorited.
+/// Make those visible in Offline and report whether anything changed.
+fn favorite_grouped_entries(library: &mut HashMap<String, LibraryEntry>) -> bool {
+    let mut changed = false;
+    for entry in library.values_mut() {
+        if !entry.groups.is_empty() && !entry.favorite {
+            entry.favorite = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1799,6 +1816,45 @@ mod tests {
         assert!(!store.set_group_membership("missing", "Weekend", true));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_grouped_manga_are_repaired_into_favorites() {
+        let mut library = HashMap::new();
+        for (key, favorite, groups) in [
+            ("plain", false, vec![]),
+            ("grouped", false, vec!["Weekend".to_string()]),
+            ("favorite", true, vec!["Weekend".to_string()]),
+        ] {
+            library.insert(
+                key.to_string(),
+                LibraryEntry {
+                    key: key.to_string(),
+                    favorite,
+                    groups,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(favorite_grouped_entries(&mut library));
+        assert!(library["grouped"].favorite);
+        assert!(!library["plain"].favorite);
+        assert!(library["favorite"].favorite);
+        assert!(!favorite_grouped_entries(&mut library), "repair is idempotent");
+    }
+
+    #[test]
+    fn retired_proxy_key_is_ignored_and_no_longer_written() {
+        let old: Config = serde_json::from_str(
+            r#"{"proxy":"socks5h://127.0.0.1:9050","reader_zoom":1.2,"show_nsfw":true}"#,
+        )
+        .unwrap();
+        assert!((old.reader_zoom - 1.2).abs() < 1e-6);
+        assert!(!old.nsfw_sources);
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("proxy").is_none(), "retired setting must not persist");
+        assert!(saved.get("show_nsfw").is_none(), "old NSFW key must not persist");
+        assert_eq!(saved["nsfw_sources"], false);
     }
 
     #[test]

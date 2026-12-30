@@ -447,7 +447,7 @@ impl Kalak {
         crate::ui::install_theme(&cc.egui_ctx);
         crate::fonts::install(&cc.egui_ctx);
         let engine = EngineKind::Native;
-        let proxy = proxy_for(&store.cfg.proxy);
+        let proxy = proxy_for();
 
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -3143,7 +3143,11 @@ impl Kalak {
             if !was_favorite {
                 self.ensure_cover_cached(&thumb);
             }
-            self.toast(format!("added to {group} · saved to favorites"));
+            self.toast(if was_favorite {
+                format!("added to {group}")
+            } else {
+                format!("added to {group} · saved to favorites")
+            });
         }
     }
 
@@ -3168,7 +3172,11 @@ impl Kalak {
                 let chapters = self.chapters.clone();
                 self.store.record_remote(&key, &chapters);
             }
-            self.toast(format!("added to {group} · saved to favorites"));
+            self.toast(if was_favorite {
+                format!("added to {group}")
+            } else {
+                format!("added to {group} · saved to favorites")
+            });
         }
     }
 
@@ -4072,14 +4080,11 @@ impl Drop for Kalak {
 }
 
 /// Extract the port from `http://host:port`.
-/// Proxy the built-in sources should use: the configured one, or the Windows
-/// system proxy when one is enabled. SOCKS5 with remote DNS (`socks5h`) is
-/// preferred so hostnames are resolved through the proxy.
-pub fn proxy_for(configured: &str) -> String {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        return configured.to_string();
-    }
+/// Proxy the built-in sources should use: the system proxy when one is
+/// enabled, otherwise a direct connection. SOCKS5 with remote DNS (`socks5h`)
+/// is preferred so hostnames are resolved through the proxy. The old manual
+/// proxy setting was retired with the Java backend and is deliberately ignored.
+pub fn proxy_for() -> String {
     if let Some(server) = windows_system_proxy() {
         // Windows reports "host:port"; prefer SOCKS5 with remote DNS.
         if server.contains("://") {
