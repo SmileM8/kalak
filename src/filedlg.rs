@@ -1,8 +1,6 @@
-//! Native "open file" dialog.
-//!
-//! The app deliberately carries no extra crates, so this talks to `comdlg32`
-//! directly. The dialog is blocking, therefore callers run it on a helper thread
-//! and report the result back through the normal message pump.
+//! Native file dialogs. Windows uses the Win32 APIs directly; Linux uses the
+//! desktop file chooser portal. The dialogs block, so callers run them on a
+//! helper thread and report the result back through the normal message pump.
 
 use std::path::PathBuf;
 
@@ -15,7 +13,13 @@ pub fn pick_cbz() -> Option<PathBuf> {
             ("All files (*.*)", "*.*"),
         ])
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        rfd::FileDialog::new()
+            .add_filter("Comic archives", &["cbz", "zip"])
+            .pick_file()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
@@ -27,7 +31,13 @@ pub fn pick_folder() -> Option<PathBuf> {
     {
         imp::pick_folder("Choose a folder to scan for manga")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        rfd::FileDialog::new()
+            .set_title("Choose a folder to scan for manga")
+            .pick_folder()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
