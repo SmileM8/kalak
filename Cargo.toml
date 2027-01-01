@@ -18,16 +18,8 @@ eframe = { version = "0.31", features = ["wgpu", "x11", "wayland"] }
 egui = "0.31"
 
 # HTTP for the Suwayomi GraphQL API + manga page/thumbnail/image fetching.
-# native-tls (SChannel on Windows) instead of the crate's new rustls default:
-# avoids the `ring` C/asm build while keeping HTTPS for image CDNs.
-reqwest = { version = "0.12", default-features = false, features = [
-    "json",
-    "stream",
-    "http2",
-    "charset",
-    "native-tls",
-    "socks",
-] }
+# Linux uses Rustls with bundled WebPKI roots to avoid a system OpenSSL
+# dependency. Other platforms keep native-tls (SChannel on Windows).
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "time", "io-util"] }
 futures-util = "0.3"
 
@@ -51,7 +43,25 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "stream",
+    "http2",
+    "charset",
+    "rustls-tls",
+    "socks",
+] }
 rfd = "0.15"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "stream",
+    "http2",
+    "charset",
+    "native-tls",
+    "socks",
+] }
 
 [profile.release]
 opt-level = 3
