@@ -304,7 +304,9 @@ pub enum Msg {
         id: u64,
         generation: u64,
     },
-    CbzPicked(Option<PathBuf>),
+    CbzImported(Option<Result<LibraryEntry, String>>),
+    /// Background search and preparation finished: root and per-file results.
+    CbzFolderScanned(Option<(PathBuf, Result<Vec<Result<LibraryEntry, String>>, String>)>),
     /// Background folder scan finished: (root, prepared entries, total pages).
     FolderScanned(Option<(PathBuf, Vec<LibraryEntry>, usize)>),
     ServerProbe(bool),
@@ -2444,8 +2446,33 @@ impl Kalak {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let picked = crate::filedlg::pick_cbz();
-            let _ = tx.send(Msg::CbzPicked(picked));
+            let imported = crate::filedlg::pick_cbz().map(|path| prepare_cbz_import(&path));
+            let _ = tx.send(Msg::CbzImported(imported));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Search a selected folder for CBZ archives and prepare them off-thread.
+    pub fn pick_cbz_folder(&mut self) {
+        if self.import_busy {
+            return;
+        }
+        self.import_busy = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::filedlg::pick_cbz_folder().map(|root| {
+                let imported = store::scan_cbz_files(&root)
+                    .map_err(|e| e.to_string())
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .map(|path| prepare_cbz_import(path))
+                            .collect()
+                    });
+                (root, imported)
+            });
+            let _ = tx.send(Msg::CbzFolderScanned(result));
             ctx.request_repaint();
         });
     }
@@ -2523,83 +2550,54 @@ impl Kalak {
         self.toast(msg);
     }
 
-    /// Copy a CBZ into the library and register it as a normal offline manga.
-    fn import_cbz(&mut self, source: PathBuf) {
+    /// Add successfully prepared CBZ files to the offline library.
+    fn apply_cbz_imports(&mut self, results: Vec<Result<LibraryEntry, String>>) {
         self.import_busy = false;
-        let title = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported comic")
-            .trim()
-            .to_string();
-        let title = if title.is_empty() {
-            "Imported comic".to_string()
-        } else {
-            title
-        };
-        let archive = match crate::cbz::CbzArchive::open(&source) {
-            Ok(a) => a,
-            Err(e) => {
-                self.error(format!("cannot read the CBZ: {e}"));
-                return;
+        let mut imported = Vec::new();
+        let mut failures = Vec::new();
+        for result in results {
+            match result {
+                Ok(entry) => imported.push(entry),
+                Err(error) => failures.push(error),
             }
-        };
-        let pages = archive.page_count();
-        let id = native::hash_id(&format!("import:{}", source.display()));
-        let dest_dir = store::manga_dir_root().join("_imported");
-        if let Err(e) = std::fs::create_dir_all(&dest_dir) {
-            self.error(format!("cannot create the import folder: {e}"));
+        }
+        if imported.is_empty() {
+            if failures.is_empty() {
+                self.error("no CBZ or ZIP files found in the selected folder");
+            } else {
+                self.error(failures.join("; "));
+            }
             return;
         }
-        let dest = dest_dir.join(format!("{} [{}].cbz", store::sanitize(&title, 80), id));
-        let same_file = dest.exists()
-            && std::fs::canonicalize(&dest)
-                .ok()
-                .zip(std::fs::canonicalize(&source).ok())
-                .map(|(a, b)| a == b)
-                .unwrap_or(false);
-        if !same_file {
-            if let Err(e) = std::fs::copy(&source, &dest) {
-                self.error(format!("cannot copy the CBZ: {e}"));
-                return;
-            }
-        }
 
-        // First page doubles as the cover; the offline thumbnail loader falls
-        // back to this disk cache when the pseudo-URL cannot be fetched.
-        let thumb_url = format!("import://{id}");
-        if let Ok(first) = archive.read_page(0) {
-            let _ = std::fs::create_dir_all(store::thumbs_dir());
-            let _ = std::fs::write(thumb_disk_path(&thumb_url), &first);
-        }
-
-        let key = format!("-1/{id}");
-        let entry = LibraryEntry {
-            key: key.clone(),
-            manga_id: id,
-            source_id: -1,
-            source_name: "Imported".to_string(),
-            title: title.clone(),
-            thumb_url,
-            favorite: true,
-            added_at: store::now_secs(),
-            imported: true,
-            remote_at: store::now_secs(),
-            chapters: vec![LocalChapter {
-                id,
-                name: title.clone(),
-                number: 1.0,
-                path: store::relative_to_root(&dest),
-                is_cbz: true,
-                pages,
-            }],
-            ..Default::default()
+        let count = imported.len();
+        let total_pages: usize = imported
+            .iter()
+            .flat_map(|entry| &entry.chapters)
+            .map(|chapter| chapter.pages)
+            .sum();
+        let single_title = if count == 1 {
+            Some(imported[0].title.clone())
+        } else {
+            None
         };
-        self.store.library.insert(key.clone(), entry);
+        for entry in imported {
+            self.store.library.insert(entry.key.clone(), entry);
+        }
         self.store.save_library();
         self.tab = Tab::Library;
         self.offline_open = None;
-        self.toast(format!("added “{title}” ({pages} pages) to offline"));
+        if let Some(title) = single_title {
+            self.toast(format!("added “{title}” ({total_pages} pages) to offline"));
+        } else {
+            self.toast(format!("added {count} CBZ file(s) · {total_pages} pages to offline"));
+        }
+        if !failures.is_empty() {
+            self.error(format!(
+                "some CBZ files could not be imported: {}",
+                failures.join("; ")
+            ));
+        }
     }
 
     // ------------------------------------------------------- offline deletion
@@ -3848,8 +3846,25 @@ impl Kalak {
                     }
                 }
             }
-            Msg::CbzPicked(Some(path)) => self.import_cbz(path),
-            Msg::CbzPicked(None) => self.import_busy = false,
+            Msg::CbzImported(Some(Ok(entry))) => self.apply_cbz_imports(vec![Ok(entry)]),
+            Msg::CbzImported(Some(Err(error))) => self.apply_cbz_imports(vec![Err(error)]),
+            Msg::CbzImported(None) => self.import_busy = false,
+            Msg::CbzFolderScanned(Some((root, Ok(results)))) => {
+                if results.is_empty() {
+                    self.import_busy = false;
+                    self.error(format!(
+                        "no CBZ or ZIP files found inside {}",
+                        root.display()
+                    ));
+                } else {
+                    self.apply_cbz_imports(results);
+                }
+            }
+            Msg::CbzFolderScanned(Some((root, Err(error)))) => {
+                self.import_busy = false;
+                self.error(format!("cannot scan {}: {error}", root.display()));
+            }
+            Msg::CbzFolderScanned(None) => self.import_busy = false,
             Msg::FolderScanned(Some((root, entries, total_pages))) => {
                 self.apply_folder_entries(root, entries, total_pages)
             }
@@ -4214,6 +4229,67 @@ fn referer_for(url: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+fn prepare_cbz_import(source: &std::path::Path) -> Result<LibraryEntry, String> {
+    let title = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported comic")
+        .trim();
+    let title = if title.is_empty() {
+        "Imported comic"
+    } else {
+        title
+    }
+    .to_string();
+    let archive = crate::cbz::CbzArchive::open(source)
+        .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    let pages = archive.page_count();
+    let id = native::hash_id(&format!("import:{}", source.display()));
+    let dest_dir = store::manga_dir_root().join("_imported");
+    std::fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("cannot create the import folder: {e}"))?;
+    let dest = dest_dir.join(format!("{} [{}].cbz", store::sanitize(&title, 80), id));
+    let same_file = dest.exists()
+        && std::fs::canonicalize(&dest)
+            .ok()
+            .zip(std::fs::canonicalize(source).ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+    if !same_file {
+        std::fs::copy(source, &dest)
+            .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
+    }
+
+    let thumb_url = format!("import://{id}");
+    if let Ok(first) = archive.read_page(0) {
+        let _ = std::fs::create_dir_all(store::thumbs_dir());
+        let _ = std::fs::write(thumb_disk_path(&thumb_url), &first);
+    }
+
+    let key = format!("-1/{id}");
+    Ok(LibraryEntry {
+        key,
+        manga_id: id,
+        source_id: -1,
+        source_name: "Imported".to_string(),
+        title: title.clone(),
+        thumb_url,
+        favorite: true,
+        added_at: store::now_secs(),
+        imported: true,
+        remote_at: store::now_secs(),
+        chapters: vec![LocalChapter {
+            id,
+            name: title,
+            number: 1.0,
+            path: store::relative_to_root(&dest),
+            is_cbz: true,
+            pages,
+        }],
+        ..Default::default()
+    })
 }
 
 /// Scan a folder tree and build ready-to-insert library entries, caching each

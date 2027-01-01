@@ -25,6 +25,24 @@ pub fn pick_cbz() -> Option<PathBuf> {
     }
 }
 
+/// Ask the user for a folder to search recursively for `.cbz`/`.zip` files.
+pub fn pick_cbz_folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        imp::pick_folder("Choose a folder to search for comic archives")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        rfd::FileDialog::new()
+            .set_title("Choose a folder to search for comic archives")
+            .pick_folder()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 /// Ask the user for a folder to scan for manga folders. `None` when cancelled.
 pub fn pick_folder() -> Option<PathBuf> {
     #[cfg(windows)]
