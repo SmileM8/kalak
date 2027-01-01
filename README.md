@@ -110,13 +110,13 @@ use the program. Only access content you are entitled to view.
 
 **Requirements:** Rust 1.80 or newer with Cargo, a C/C++ build toolchain for
 native dependencies, and network access to crates.io the first time dependencies
-are fetched. Windows and Linux are supported. On Linux, install OpenSSL,
-pkg-config and the X11/Wayland development headers first. File pickers use
-the XDG desktop portal (with a `zenity` fallback), normally provided by the
-desktop environment:
+are fetched. Windows and Linux are supported. On Linux, install pkg-config
+and the X11/Wayland development headers first. Linux HTTPS uses Rustls, so
+OpenSSL development packages are not required. File pickers use the XDG desktop
+portal (with a `zenity` fallback), normally provided by the desktop environment:
 
 ```bash
-sudo apt-get install pkg-config libssl-dev libx11-dev libxcursor-dev \
+sudo apt-get install pkg-config libx11-dev libxcursor-dev \
   libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 ```
 

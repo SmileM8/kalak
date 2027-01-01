@@ -427,7 +427,7 @@ impl NativeHttp {
                 return Ok(bytes);
             }
             // Interrupted / challenged / empty body: curl's TLS fingerprint
-            // and HTTP stack often succeed where native-tls was refused.
+            // and HTTP stack often succeed where reqwest was refused.
             if let Ok(fetched) = curl_fetch_kind(url, referer, &self.proxy, FetchKind::Image).await
             {
                 if !fetched.is_empty()
@@ -586,8 +586,8 @@ impl NativeHttp {
         let status = resp.status();
         let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
 
-        // Some Cloudflare rules challenge reqwest/native-tls but accept the
-        // Windows system curl (Schannel with a different TLS/HTTP fingerprint).
+        // Some Cloudflare rules challenge reqwest but accept system curl, which
+        // can have a different TLS/HTTP fingerprint (Schannel on Windows).
         // Trying curl before opening a browser keeps Comick / IMHentai working
         // without any manual verification step. If curl is absent or also
         // blocked, the normal browser-check flow below still runs.
