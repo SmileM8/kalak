@@ -1190,6 +1190,32 @@ pub fn scan_image_folders(root: &Path) -> Vec<ScannedManga> {
     out
 }
 
+/// Find CBZ and ZIP archives recursively under a folder.
+pub fn scan_cbz_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("cbz") || ext.eq_ignore_ascii_case("zip"))
+                    .unwrap_or(false)
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+    Ok(files)
+}
+
 /// Page image files of a downloaded folder, in natural order.
 pub fn folder_pages(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -1302,6 +1328,20 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].chapters.len(), 1);
         assert_eq!(found[0].chapters[0].pages, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_cbz_archives_recursively_and_ignores_other_files() {
+        let root = temp_tree("cbz-scan");
+        write(&root.join("Series A.cbz"), b"archive");
+        write(&root.join("Nested").join("Series B.ZIP"), b"archive");
+        write(&root.join("Nested").join("cover.jpg"), b"image");
+
+        let found = scan_cbz_files(&root).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|path| path.ends_with("Series A.cbz")));
+        assert!(found.iter().any(|path| path.ends_with("Series B.ZIP")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

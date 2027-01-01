@@ -2665,7 +2665,7 @@ fn library(app: &mut Kalak, ui: &mut egui::Ui) {
     let groups = app.store.cfg.groups.clone();
     ui.horizontal(|ui| {
         ui.label(heading("Offline", 18.0));
-        let hint_w = (ui.available_width() - 430.0).max(80.0);
+        let hint_w = (ui.available_width() - 560.0).max(80.0);
         ui.add_sized(
             [hint_w, 18.0],
             egui::Label::new(muted("favourites, downloads and scanned folders — readable without internet"))
@@ -2676,6 +2676,10 @@ fn library(app: &mut Kalak, ui: &mut egui::Ui) {
             let scan = ui.add_enabled(!busy, egui::Button::new("Scan folder…"));
             if scan.clicked() {
                 app.pick_folder();
+            }
+            let scan_cbz = ui.add_enabled(!busy, egui::Button::new("Scan CBZ folder…"));
+            if scan_cbz.clicked() {
+                app.pick_cbz_folder();
             }
             let add = ui.add_enabled(!busy, egui::Button::new("Add CBZ…"));
             if add.clicked() {
